@@ -19,7 +19,9 @@ function api = balance_model(mode)
 % API 模式：只返回内部函数句柄，不做任何计算（供 autotune_pid.m 复用）
 if (nargin >= 1) && ischar(mode) && strcmp(mode, 'api')
     api = struct('params', @params, 'derive', @derive, 'sim', @sim_balance, ...
-                 'ternary', @ternary, 'delay_margin', @delay_margin);
+                 'ternary', @ternary, 'delay_margin', @delay_margin, ...
+                 'design_yaw', @design_yaw, 'sim_yaw', @sim_yaw, ...
+                 'sim_yaw_angle', @sim_yaw_angle);
     return;
 end
 
@@ -405,6 +407,8 @@ P.m_body = 0.62;                       % [ESTIMATE] chassis without wheels
 P.m_wheel= 0.10;                       % [ESTIMATE] two 76 mm rubber wheels, ~50 g each
 P.Jp     = 0.0031;                     % [MEASURED] 由 200 ms 倒下反推（Jp = Ieff + (m l)^2/M）
 P.u_dead = C.MOTOR_DEADBAND_PWM;       % [TYPICAL] 4% of full scale (measure!)
+P.comp_pwm = C.MOTOR_DEADBAND_PWM;     % 控制器里的摩擦前馈量（可调）
+P.fric_pwm = C.MOTOR_DEADBAND_PWM;     % 对象里的真实摩擦（= 实测死区等效，固定）
 P.dead_comp = C.MOTOR_DEADBAND_COMP_ENABLE;  % 固件的死区补偿开关
 P.dead_eps  = C.MOTOR_DEADBAND_SMOOTH_EPS;   % 固件的 tanh 平滑区宽度（PWM 计数）
 P.dead_smooth = 1;                     % 1 = tanh（与固件一致）/ 0 = 硬 sign（对比用）
@@ -425,6 +429,8 @@ P.ki_yaw   = C.PID_YAW_KI;             % PWM/deg
 P.kp_angle = C.PID_YAW_ANGLE_KP;       % 1/s
 P.kp_speed = C.PID_SPEED_KP;           % deg per (m/s)
 P.kp_pos   = C.PID_POS_KP_DISTANCE;    % 1/s
+P.kd_pos   = C.PID_POS_KD_DISTANCE;    % 位置环 D（固件宏默认 0）
+P.kd_speed = C.PID_SPEED_KD;           % 速度环 D（固件宏默认 0）
 P.ki_pos   = 0.0;                      % 位置积分（设计研究用，固件未实现；拟新增 PID_POS_KI_DISTANCE）
 P.ki_speed = 0.0;                      % 速度积分 deg/(m·s)（设计研究用，固件未实现；拟新增 PID_SPEED_KI）
 P.max_pitch= C.PID_SPEED_MAX_PITCH_DEG; % 中环目标倾角限幅（deg）
@@ -504,6 +510,13 @@ n_out = max(1,round(P.T_out/dt));      % 100 -> 10 Hz
 th = th0_deg*pi/180; thd = 0; x = 0; xd = xd0;
 hth = th*ones(1,nd+1); hthd = thd*ones(1,nd+1);
 th_ref = 0; v_ref = 0; v_meas = 0; u_hold = 0; i_pos = 0; i_v = 0;
+e_pos_last = 0; e_v_last = 0;                       % 与固件一致：进入模式时清微分历史
+Tpred = Td;
+if isfield(P,'t_delay_comp') && (P.t_delay_comp >= 0), Tpred = P.t_delay_comp; end
+if ~isfield(P,'kd_pos'),   P.kd_pos   = 0; end
+if ~isfield(P,'kd_speed'), P.kd_speed = 0; end
+if ~isfield(P,'comp_pwm'), P.comp_pwm = P.u_dead; end
+if ~isfield(P,'fric_pwm'), P.fric_pwm = P.u_dead; end
 pos_mode = strcmp(mode,'position'); spd_mode = strcmp(mode,'speed') || pos_mode;
 m=P.m_body; l=P.l; Jp=P.Jp; Rr=P.R; M=D.M; g=9.81;
 rec_t=zeros(n,1); rec_th=zeros(n,1); rec_v=xd0*ones(n,1); rec_x=zeros(n,1); rec_u=zeros(n,1);
@@ -526,15 +539,21 @@ for i = 1:n
   % ---- 10 Hz outer loop ----
   if pos_mode && mod(i-1,n_out)==0
      e_pos = ref - x;
+     if P.T_out > 0
+        d_pos = (e_pos - e_pos_last) / P.T_out;      % 与固件一致：误差的差分
+     else
+        d_pos = 0;
+     end
      if isfield(P,'ki_pos') && (P.ki_pos > 0)
         % 位置积分（设计研究用；固件尚未实现）。抗饱和：积分贡献限到速度上限
         i_pos  = i_pos + e_pos*P.T_out;
         i_term = max(min(P.ki_pos*i_pos, 0.5), -0.5);
         i_pos  = i_term/P.ki_pos;
-        v_ref  = kp_pos*e_pos + i_term;
+        v_ref  = kp_pos*e_pos + P.kd_pos*d_pos + i_term;
      else
-        v_ref = kp_pos*e_pos;
+        v_ref = kp_pos*e_pos + P.kd_pos*d_pos;
      end
+     e_pos_last = e_pos;
      v_ref = max(min(v_ref,0.5),-0.5);
   elseif strcmp(mode,'speed')
      v_ref = ref;
@@ -552,6 +571,11 @@ for i = 1:n
      v_meas = v_m;
      if spd_mode
         e_v = v_ref - v_meas;
+        if P.T_mid > 0
+           d_v = (e_v - e_v_last) / P.T_mid;      % 与固件一致：误差的差分（固件 Kd 默认 0）
+        else
+           d_v = 0;
+        end
         if isfield(P,'ki_speed') && (P.ki_speed > 0)
            % 速度环积分（设计研究用；固件尚未实现）：学“维持速度所需的倾角”，
            % 从而在坡上也能把速度压到 0，位置环 P 自然收敛到 0 误差。
@@ -562,10 +586,11 @@ for i = 1:n
            end
            i_lim = P.max_pitch/P.ki_speed;
            i_v = max(min(i_v, i_lim), -i_lim);
-           th_deg = kp_speed*e_v + P.ki_speed*i_v;
+           th_deg = kp_speed*e_v + P.kd_speed*d_v + P.ki_speed*i_v;
         else
-           th_deg = kp_speed*e_v;
+           th_deg = kp_speed*e_v + P.kd_speed*d_v;
         end
+        e_v_last = e_v;
         th_deg = max(min(th_deg, P.max_pitch), -P.max_pitch);
         th_ref = th_deg*pi/180;
      end
@@ -578,21 +603,23 @@ for i = 1:n
         thd_m = thd_m + dist.noise(2)*randn;
      end
      if use_pred
-        th_used = th_m + thd_m*Td;
+        th_used = th_m + thd_m*Tpred;
      else
         th_used = th_m;
      end
      u  = Kp*(th_used-th_ref) + Kd*thd_m + P.ff_speed*v_meas;
      u  = max(min(u,P.u_max),-P.u_max);
      % ---- 摩擦前馈补偿（与固件 PIDTask_ApplyDeadband 逐字一致）----
+     % 注意：补偿量用 P.comp_pwm（控制器参数），对象里的真实摩擦是 P.fric_pwm，
+     % 两者分开，否则“调补偿量”会变成循环论证。
      uc = u;
      if P.dead_comp
         if P.dead_smooth
-           uc = u + P.u_dead*tanh(u/P.dead_eps);     % 固件默认：平滑符号函数
+           uc = u + P.comp_pwm*tanh(u/P.dead_eps);   % 固件默认：平滑符号函数
         elseif u > 0
-           uc = u + P.u_dead;                        % 对比：硬 sign
+           uc = u + P.comp_pwm;                      % 对比：硬 sign
         elseif u < 0
-           uc = u - P.u_dead;
+           uc = u - P.comp_pwm;
         end
         uc = max(min(uc,P.u_max),-P.u_max);
      end
@@ -607,8 +634,9 @@ for i = 1:n
   end
   tau_m = D.Kt_count*u_hold - (D.tau_stall/D.v_nl)*xd;   % 电机：力矩 + 反电动势
   if strcmp(P.plant,'fric')
-     % 减速箱静摩擦（Coulomb + 平滑静摩擦）：幅值 = 与实测死区等效的力矩
-     tau = tau_m - P.u_dead*D.Kt_count*tanh(xd/P.v_eps);
+     % 减速箱静摩擦（Coulomb + 平滑静摩擦）：幅值是**对象**参数 P.fric_pwm，
+     % 与控制器里的补偿量 P.comp_pwm 分开（否则“调补偿量”是循环论证）
+     tau = tau_m - P.fric_pwm*D.Kt_count*tanh(xd/P.v_eps);
   else
      tau = tau_m;
   end
@@ -653,6 +681,44 @@ Y.ki_deg = ki*pi/180;                % code unit: PWM per deg
 L = K*(kp + ki/(1j*wc))/(1+1j*wc*tau);
 Y.pm = 180 + angle(L)*180/pi;
 Y.Tm = (Y.pm*pi/180)/wc;
+end
+
+function R = sim_yaw_angle(D,Y,tau,ref_deg,Tsim,Td,kp_angle,wmax_dps)
+% 偏航**角度**环仿真：50 Hz 角度 P -> 250 Hz(0.1 ms 等效) 速率 PI -> 一阶对象
+% 与 sim_yaw 同一套物理；用于整定 PID_YAW_ANGLE_KP
+if nargin < 7 || isempty(kp_angle), kp_angle = 3.0;  end
+if nargin < 8 || isempty(wmax_dps), wmax_dps = 180;  end
+dt = 1e-4; n = round(Tsim/dt);
+u_max = 2100; imax = 0.3*u_max/max(Y.ki,eps);
+nd = max(1,round(Td/dt)); n_ang = max(1, round(0.02/dt));
+w = 0; I = 0; ang = 0; rate_ref = 0;
+rec = zeros(n,1); rec_a = zeros(n,1); wbuf = zeros(1,nd+1);
+for i = 1:n
+  if mod(i-1, n_ang) == 0
+     rate_ref = kp_angle*(ref_deg - ang);
+     rate_ref = max(min(rate_ref, wmax_dps), -wmax_dps);
+  end
+  w_m = wbuf(1);
+  e = rate_ref*pi/180 - w_m;
+  u = Y.kp*e + Y.ki*I;
+  u = max(min(u,u_max),-u_max);
+  if ~((u>=u_max && e>0) || (u<=-u_max && e<0))
+     I = I + e*dt;
+  end
+  I = max(min(I,imax),-imax);
+  w = w + dt*(Y.K*u - w)/tau;
+  ang = ang + w*dt*180/pi;          % ang 用**度**累计（与 ref 同单位）
+  wbuf = [wbuf(2:end), w];
+  rec(i) = w*180/pi;
+  rec_a(i) = ang;
+end
+R.t = (0:n-1)'*dt; R.w = rec; R.ang = rec_a;
+R.a_end  = ang;
+R.a_max  = max(rec_a);
+R.overshoot = max(0, (max(rec_a) - ref_deg)/abs(ref_deg)*100);
+i10 = find(rec_a >= 0.1*ref_deg, 1); i90 = find(rec_a >= 0.9*ref_deg, 1);
+if isempty(i10) || isempty(i90), R.rise = NaN; else, R.rise = (i90-i10)*dt; end
+R.w_peak = max(abs(rec));
 end
 
 function R = sim_yaw(D,Y,tau,wref_deg,Tsim,Td)

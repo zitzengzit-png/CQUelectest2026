@@ -82,36 +82,35 @@
 /* ========================================================================== */
 
 /* 位置外环：距离误差（m） -> 目标速度（m/s）
- * 初值来源：matlab/autotune_pid.m 自动整定的结果（12 V、总延迟 10 ms、
- *           Jp=0.0031、死区 170），实车再复核。
- * 1.44 相比 0.7：位置阶跃上升 2.55 s -> 0.75 s，稳态误差 -1.55 -> 0.14 cm；
- * 代价是 0.30 m 阶跃 3.2% 超调（≈0.9 cm）。若实车觉得冲得厉害，降到 1.2。 */
-#define PID_POS_KP_DISTANCE           1.44f
-#define PID_POS_KD_DISTANCE           0.0f
+ * 来源：matlab/autotune_pid.m 对**全部 14 个参数**的联合整定（12 V、10 ms 延迟、
+ *       Jp=0.0031、死区 170）；实车需复核。位置阶跃上升 0.77 -> 0.60 s、
+ *       稳态误差 0 -> -0.08 cm、超调 2.47 -> 1.66%。 */
+#define PID_POS_KP_DISTANCE           1.94f
+#define PID_POS_KD_DISTANCE           0.062f
 #define PID_POS_MAX_SPEED_MPS         0.5f
 
 /* 速度中环：速度误差（m/s） -> 目标 Pitch（deg）
- * 初值来源：balance_model 的 kp_speed 扫描（8/12/19.5），12 过冲最小 */
-#define PID_SPEED_KP                  12.0f
-#define PID_SPEED_KD                  0.0f
-#define PID_SPEED_MAX_PITCH_DEG       10.0f
+ * 联合整定的结果；速度阶跃超调 4.97% -> 0.0%，上升 0.18 -> 0.17 s。
+ * Kd 抑制"位置/速度差异步"的过冲，量很小（编码器量化噪声大，别再加）。 */
+#define PID_SPEED_KP                  13.50f
+#define PID_SPEED_KD                  0.25f
+#define PID_SPEED_MAX_PITCH_DEG       10.2f
 
 /* yaw 角度环：角度误差（deg） -> 目标 yaw rate（deg/s）
- * 初值来源：角度环比速率环慢 3~5 倍 */
-#define PID_YAW_ANGLE_KP              3.0f
+ * 联合整定结果（对 tau_yaw = 50/80/150 ms 平均最优）；90° 阶跃上升 0.77 -> 0.47 s。 */
+#define PID_YAW_ANGLE_KP              15.75f
 #define PID_YAW_ANGLE_KD              0.0f
 
 /* yaw rate 内环：角速度误差（deg/s） -> 差模 PWM
- * 初值来源：balance_model 的偏航 PI 设计（tau_yaw≈80 ms，PM=90°） */
-#define PID_YAW_KP                    18.5f
+ * 联合整定结果；45°/s 阶跃在 tau=150 ms 时超调 9.2% -> 1.3%。 */
+#define PID_YAW_KP                    30.50f
 #define PID_YAW_KI                    230.0f
 
 /* Pitch 内环：Pitch 误差（deg） + pitch_rate（deg/s） -> 共模 PWM
- * 初值来源：matlab/autotune_pid.m（在 balance_model 三环模型上做 5 工况自动整定，
- *           坐标模式搜索，J 41.6 -> 10.1）；相位裕度 @10 ms 延迟 40.7° -> 47.4°。
+ * 联合整定结果；PM@10 ms 47.4° -> 49.6°，推力位移 13.85 -> 11.85 cm。
  * 实车若出现高频抖，先降 Kd；若回正无力，先升 Kp。 */
-#define PID_ATT_KP_PITCH              149.0f
-#define PID_ATT_KD_PITCH              10.30f
+#define PID_ATT_KP_PITCH              151.50f
+#define PID_ATT_KD_PITCH              11.80f
 
 /*
  * 速度前馈（抵消电机反电动势）：common += PID_ATT_FF_SPEED * current_speed
@@ -126,7 +125,7 @@
  * 总延迟 10 ms（IMU 内部 2 + 传输/运算 6 + 编码器 2）；先用 10 ms 标称值，
  * 实测 IMU 延迟后再改。置 0 表示不补偿。
  */
-#define PID_DELAY_COMP_S              0.010f
+#define PID_DELAY_COMP_S              0.012f
 
 /* 电机驱动 STBY：TB6612 类驱动通常高电平使能，低电平待机 */
 #define MOTOR_STBY_ENABLE_LEVEL       1U
@@ -150,7 +149,7 @@
  *                            干脆、但零交叉抖）；越大越柔和（不易抖、但小指令补偿不足）。
  */
 #define MOTOR_DEADBAND_COMP_ENABLE    1U
-#define MOTOR_DEADBAND_PWM            170.0f
+#define MOTOR_DEADBAND_PWM            190.0f
 #define MOTOR_DEADBAND_SMOOTH_EPS     20.0f
 
 /* 目标与输出限幅 */

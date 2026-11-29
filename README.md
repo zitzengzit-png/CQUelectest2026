@@ -18,7 +18,8 @@
 
 > **2026-12 仿真自动调参**：新增 `matlab/autotune_pid.m`（坐标模式搜索，不需工具箱）和 `balance_model('api')` 句柄接口；它复用同一套 `params/derive/sim_balance`，对 `kp_pitch / kd_pitch / kp_speed / kp_pos` 做 5 工况（站立/位置阶跃/速度阶跃/推力/坡）加权优化，结果写到 `matlab/logs/tuned_pid.txt`。最优解：`149.0 / 10.30 / 12.0 / 1.44`（J 降 76%，PM@10 ms 40.7°→47.4°，位置阶跃上升 2.55→0.75 s）。**已写入固件**（见下一条）。完整说明见 [`matlab/SIMULATION.md`](matlab/SIMULATION.md)。
 
-> **2026-12 参数落固件（自动调参结果）**：`PID_ATT_KP_PITCH` 162.5 → **149.0**、`PID_ATT_KD_PITCH` 8.66 → **10.30**、`PID_POS_KP_DISTANCE` 0.7 → **1.44**（`PID_SPEED_KP` 12 与 yaw 环保持不变）。代价是 0.30 m 阶跃 3.2% 超调（≈0.9 cm）、阶跃峰值倾角 4.2°→8.0°；实车若觉得过冲，把 `PID_POS_KP_DISTANCE` 降到 1.2。仿真对比：位置阶跃上升 2.55→0.75 s、稳态误差 −1.55→0.14 cm、速度阶跃超调 6.8→2.7%、1.5 N 推力回位 1.20→0.10 cm。
+> **2026-12 参数落固件（14 参数联合整定）**：`autotune_pid` 现在整定**全部可调参数**——共模 11 个（`KP/KD_PITCH`、`KP/KD_SPEED`、`KP/KD_DISTANCE`、`FF_SPEED` 倍率、死区补偿幅值/平滑区、`MAX_PITCH_DEG`、`DELAY_COMP_S`）+ yaw 3 个（`YAW_KP/KI/ANGLE_KP`，按 tau=50/80/150 ms 平均最优）。结果：`PID_ATT_KP_PITCH=151.5`、`KD=11.80`、`PID_SPEED_KP=13.50`、`KD=0.25`、`PID_POS_KP_DISTANCE=1.94`、`KD=0.062`、`MOTOR_DEADBAND_PWM=190`、`PID_DELAY_COMP_S=0.012`、`PID_SPEED_MAX_PITCH_DEG=10.2`、`PID_YAW_KP=30.50`、`PID_YAW_ANGLE_KP=15.75`（`PID_ATT_FF_SPEED=6207`、`PID_YAW_KI=230`、`EPS=20` 保持不变）。相比上一版：阶跃上升 0.77→0.60 s、超调 2.47→1.66%、速度阶跃超调 4.97→0%、1.5 N 推力位移 13.85→11.85 cm、坡上偏移 20.7→13.5 cm、yaw 90° 上升 0.77→0.47 s，PM@10 ms 49.6°。代价是峰值倾角 8.0→10.7°（贴着 10.2° 限幅）。
+
 
 
 > **2026-12 编码器双采样修复**：进入/更新位置模式时不再调用 `Encoder_Update()` 锁存起点，改用新增的 `Encoder_PeekCommonPosition()`（只读位置、不消费计数、不产生速度样本）。原实现会在同一个 4 ms tick 内让 `Encoder_Update()` 跑两次，第二次增量 0、dt 退化为标称 20 ms，注入一个 **0 m/s 假样本**——配合 `PID_ATT_FF_SPEED=6207`，0.4 m/s 时相当于约 2483 计数的共模冲击，每次发 `POSITION` 命令都会抖一下。现在速度样本只由 50 Hz 中环产生。
