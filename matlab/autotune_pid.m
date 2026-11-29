@@ -151,6 +151,7 @@ taus = [0.05 0.08 0.15];
 spec_y = {'kp_yaw', 3, 80, 8; 'ki_yaw', 20, 800, 80; 'yaw_angle_kp', 0.5, 20, 1.5};
 loy = cell2mat(spec_y(:,2))'; hiy = cell2mat(spec_y(:,3))'; sty = cell2mat(spec_y(:,4))';
 xy  = [P0.kp_yaw, P0.ki_yaw, P0.kp_angle];
+xy_start = xy;                      % 优化前的 yaw（写进 baseline 行用）
 Jy  = @(z) yaw_cost(z, api, D, Td, taus);
 Jy0 = Jy(xy);
 Jy_start = Jy0;
@@ -258,7 +259,7 @@ fprintf(fid, '#define PID_DELAY_COMP_S          %.3ff\n', best(11));
 fprintf(fid, '#define PID_YAW_KP                %.2ff\n', xy(1));
 fprintf(fid, '#define PID_YAW_KI                %.2ff\n', xy(2));
 fprintf(fid, '#define PID_YAW_ANGLE_KP          %.2ff\n', xy(3));
-fprintf(fid, '%% baseline: '); fprintf(fid, '%.4g ', x0); fprintf(fid, '/ %.4g', xy);
+fprintf(fid, '%% baseline: '); fprintf(fid, '%.4g ', x0); fprintf(fid, '/ %.4g', xy_start);
 fprintf(fid, '\n');
 fclose(fid);
 fprintf('\n written: %s\n', fname);

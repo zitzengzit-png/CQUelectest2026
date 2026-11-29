@@ -18,7 +18,8 @@
 
 > **2026-12 仿真自动调参**：新增 `matlab/autotune_pid.m`（坐标模式搜索，不需工具箱）和 `balance_model('api')` 句柄接口；它复用同一套 `params/derive/sim_balance`，对 `kp_pitch / kd_pitch / kp_speed / kp_pos` 做 5 工况（站立/位置阶跃/速度阶跃/推力/坡）加权优化，结果写到 `matlab/logs/tuned_pid.txt`。最优解：`149.0 / 10.30 / 12.0 / 1.44`（J 降 76%，PM@10 ms 40.7°→47.4°，位置阶跃上升 2.55→0.75 s）。**已写入固件**（见下一条）。完整说明见 [`matlab/SIMULATION.md`](matlab/SIMULATION.md)。
 
-> **2026-12 参数落固件（14 参数联合整定）**：`autotune_pid` 现在整定**全部可调参数**——共模 11 个（`KP/KD_PITCH`、`KP/KD_SPEED`、`KP/KD_DISTANCE`、`FF_SPEED` 倍率、死区补偿幅值/平滑区、`MAX_PITCH_DEG`、`DELAY_COMP_S`）+ yaw 3 个（`YAW_KP/KI/ANGLE_KP`，按 tau=50/80/150 ms 平均最优）。结果：`PID_ATT_KP_PITCH=151.5`、`KD=11.80`、`PID_SPEED_KP=13.50`、`KD=0.25`、`PID_POS_KP_DISTANCE=1.94`、`KD=0.062`、`MOTOR_DEADBAND_PWM=190`、`PID_DELAY_COMP_S=0.012`、`PID_SPEED_MAX_PITCH_DEG=10.2`、`PID_YAW_KP=30.50`、`PID_YAW_ANGLE_KP=15.75`（`PID_ATT_FF_SPEED=6207`、`PID_YAW_KI=230`、`EPS=20` 保持不变）。相比上一版：阶跃上升 0.77→0.60 s、超调 2.47→1.66%、速度阶跃超调 4.97→0%、1.5 N 推力位移 13.85→11.85 cm、坡上偏移 20.7→13.5 cm、yaw 90° 上升 0.77→0.47 s，PM@10 ms 49.6°。代价是峰值倾角 8.0→10.7°（贴着 10.2° 限幅）。
+> **2026-12 参数落固件（14 参数联合整定）**：`autotune_pid` 现在整定**全部可调参数**——共模 11 个（`KP/KD_PITCH`、`KP/KD_SPEED`、`KP/KD_DISTANCE`、`FF_SPEED` 倍率、死区补偿幅值/平滑区、`MAX_PITCH_DEG`、`DELAY_COMP_S`）+ yaw 3 个（`YAW_KP/KI/ANGLE_KP`，按 tau=50/80/150 ms 平均最优）。结果：`PID_ATT_KP_PITCH=151.5`、`KD=11.80`、`PID_SPEED_KP=13.50`、`KD=0.25`、`PID_POS_KP_DISTANCE=1.94`、`KD=0.062`、`MOTOR_DEADBAND_PWM=190`、`PID_DELAY_COMP_S=0.012`、`PID_SPEED_MAX_PITCH_DEG=10.2`、`PID_YAW_KP=30.50`、`PID_YAW_ANGLE_KP=15.75`（`PID_ATT_FF_SPEED=6207`、`PID_YAW_KI=230`、`EPS=20` 保持不变）。相比上一版（`vis_tuned` 固定噪声种子，图见 `matlab/logs/tuned_compare.png`、`tuned_summary.png`）：阶跃上升 0.71→0.58 s、超调 5.95→2.90%、速度阶跃超调 5.63→3.31%、1.5 N 推力位移 14.10→12.13 cm、坡上偏移 17.99→13.83 cm、yaw 90° 上升 0.77→0.47 s，PM@10 ms 49.6°。代价是峰值倾角 8.0→10.7°（贴着 10.2° 限幅）。
+
 
 
 
