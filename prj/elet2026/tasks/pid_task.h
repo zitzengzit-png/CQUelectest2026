@@ -45,6 +45,7 @@ typedef struct
 typedef struct
 {
   float kp_speed;         /* 速度误差(m/s) -> 倾角，deg per m/s */
+  float ki_speed;         /* 速度误差积分(m) -> 倾角，deg per m；0 = 关闭积分 */
   float kd_speed;
   float max_pitch;        /* 目标倾角限幅，deg */
 } SpeedControllerParams_t;

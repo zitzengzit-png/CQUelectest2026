@@ -79,7 +79,9 @@ uint8_t Encoder_Init(void)
  *   - 左编码器 TIM4 = PD12/PD13；
  *   - int16_t 差值自动处理 16 位 CNT 的 0/65535 回绕；
  *   - 共模位置/速度取左右平均；
- *   - 原始计数 × ENCODER_METERS_PER_COUNT 转为米。
+ *   - 原始计数 × ENCODER_METERS_PER_COUNT 转为米；
+ *   - 输出不做任何滤波：速度阶跃超调对滤波极其敏感（8 Hz 差 21.7%），
+ *     且这个通道的滤波收益很小（见 matlab/SIMULATION.md §8.8 的评估）。
  */
 void Encoder_Update(float *position_m, float *speed_mps)
 {

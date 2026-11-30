@@ -432,7 +432,7 @@ P.kp_pos   = C.PID_POS_KP_DISTANCE;    % 1/s
 P.kd_pos   = C.PID_POS_KD_DISTANCE;    % 位置环 D（固件宏默认 0）
 P.kd_speed = C.PID_SPEED_KD;           % 速度环 D（固件宏默认 0）
 P.ki_pos   = 0.0;                      % 位置积分（设计研究用，固件未实现；拟新增 PID_POS_KI_DISTANCE）
-P.ki_speed = 0.0;                      % 速度积分 deg/(m·s)（设计研究用，固件未实现；拟新增 PID_SPEED_KI）
+P.ki_speed = C.PID_SPEED_KI;           % 速度积分 deg per m（固件已实现）
 P.max_pitch= C.PID_SPEED_MAX_PITCH_DEG; % 中环目标倾角限幅（deg）
 P.authority= C.PID_YAW_INTEGRAL_AUTHORITY;
 P.t_delay_comp = C.PID_DELAY_COMP_S;
@@ -441,6 +441,14 @@ P.Td_imu = 0.010;
 P.Td_enc = 0.010;
 % ---- 50 Hz 编码器速度量化 LSB ----
 P.enc_lsb = pi*C.WHEEL_DIAMETER_M/C.ENCODER_COUNTS_PER_REV / P.T_mid;
+% 编码器速度低通：**固件不启用**（评估见 SIMULATION.md §8.8）。
+% 这里保留开关只为 lpf_study.m 能复现评估，默认 0 = 不滤波。
+P.spd_lpf_hz = 0.0;
+if P.spd_lpf_hz > 0.0
+    P.spd_lpf_alpha = 1.0 - exp(-2.0*pi*P.spd_lpf_hz*P.T_mid);
+else
+    P.spd_lpf_alpha = 1.0;
+end
 end
 
 function D = derive(P)
@@ -509,7 +517,7 @@ n_mid = max(1,round(P.T_mid/dt));      % 20  -> 50 Hz
 n_out = max(1,round(P.T_out/dt));      % 100 -> 10 Hz
 th = th0_deg*pi/180; thd = 0; x = 0; xd = xd0;
 hth = th*ones(1,nd+1); hthd = thd*ones(1,nd+1);
-th_ref = 0; v_ref = 0; v_meas = 0; u_hold = 0; i_pos = 0; i_v = 0;
+th_ref = 0; v_ref = 0; v_meas = 0; u_hold = 0; i_pos = 0; i_v = 0; v_filt = 0;
 e_pos_last = 0; e_v_last = 0;                       % 与固件一致：进入模式时清微分历史
 Tpred = Td;
 if isfield(P,'t_delay_comp') && (P.t_delay_comp >= 0), Tpred = P.t_delay_comp; end
@@ -520,6 +528,7 @@ if ~isfield(P,'fric_pwm'), P.fric_pwm = P.u_dead; end
 pos_mode = strcmp(mode,'position'); spd_mode = strcmp(mode,'speed') || pos_mode;
 m=P.m_body; l=P.l; Jp=P.Jp; Rr=P.R; M=D.M; g=9.81;
 rec_t=zeros(n,1); rec_th=zeros(n,1); rec_v=xd0*ones(n,1); rec_x=zeros(n,1); rec_u=zeros(n,1);
+rec_vm=zeros(n,1);
 rec_F=zeros(n,1);
 peak_u = 0;
 for i = 1:n
@@ -568,7 +577,10 @@ for i = 1:n
         v_m = xd0;
      end
      if P.enc_lsb > 0, v_m = round(v_m/P.enc_lsb)*P.enc_lsb; end
-     v_meas = v_m;
+     % ---- 速度一阶低通（与固件 Encoder_Update 内同一条）----
+     % alpha = 1 - exp(-2*pi*fc*T)；fc <= 0 时 alpha = 1（不滤波）
+     v_filt = P.spd_lpf_alpha*v_m + (1.0 - P.spd_lpf_alpha)*v_filt;
+     v_meas = v_filt;
      if spd_mode
         e_v = v_ref - v_meas;
         if P.T_mid > 0
@@ -648,8 +660,10 @@ for i = 1:n
   thd = thd + acc(2)*dt; th = th + thd*dt;
   hth = [hth(2:end), th]; hthd = [hthd(2:end), thd];
   rec_t(i)=t; rec_th(i)=th*180/pi; rec_v(i)=xd; rec_x(i)=x; rec_u(i)=u_hold; rec_F(i)=Fd;
+rec_vm(i)=v_meas;
 end
 R.t=rec_t; R.th=rec_th; R.v=rec_v; R.x=rec_x; R.u=rec_u; R.F=rec_F;
+R.v_meas=rec_vm;
 R.peak_u = peak_u;
 R.max_tilt = max(abs(rec_th));
 R.max_x = max(abs(rec_x));

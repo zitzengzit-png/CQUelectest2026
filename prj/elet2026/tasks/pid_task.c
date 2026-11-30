@@ -48,6 +48,7 @@ static PositionControllerParams_t s_position_params =
 static SpeedControllerParams_t s_speed_params =
 {
   .kp_speed = PID_SPEED_KP,
+  .ki_speed = PID_SPEED_KI,
   .kd_speed = PID_SPEED_KD,
   .max_pitch = PID_SPEED_MAX_PITCH_DEG
 };
@@ -74,6 +75,8 @@ static AttitudeControllerParams_t s_attitude_params =
 /* 三个控制器的内部状态 */
 static float s_position_last_distance_error = 0.0f;
 static float s_speed_last_speed_error = 0.0f;
+static float s_speed_integral = 0.0f;        /* 速度环积分（单位 m），抗饱和见 SpeedController_Update */
+static float s_attitude_lean_ref_deg = PID_ATT_LEAN_REF_DEG;  /* 物理平衡角配平（可无线调） */
 static float s_yaw_angle_last_error = 0.0f;
 static float s_yaw_rate_integral = 0.0f;
 
@@ -392,6 +395,16 @@ static void PIDTask_ApplyParam(uint8_t id, float value)
       break;
     case TUNE_PARAM_MAX_YAW_INTEGRAL:
       s_attitude_params.max_yaw_integral = value;
+      break;
+    case TUNE_PARAM_LEAN_REF:
+      s_attitude_lean_ref_deg = value;
+      break;
+    case TUNE_PARAM_KI_SPEED:
+      s_speed_params.ki_speed = value;
+      if (value <= 0.0f)
+      {
+        s_speed_integral = 0.0f;   /* 关闭积分时立即清状态，避免再开启时带旧积分 */
+      }
       break;
     default:
       break;
@@ -765,6 +778,7 @@ void PIDTask_AttitudeInnerLoop(void)
   float pitch_used;
   float pwm_left;
   float pwm_right;
+  float target_pitch;
 
   /*
    * 延迟补偿：总延迟 10 ms（IMU 内部 + 传输/运算 + 编码器），
@@ -774,8 +788,22 @@ void PIDTask_AttitudeInnerLoop(void)
   pitch_used = s_pid_input.current_pitch +
                s_pid_input.current_pitch_rate * PID_DELAY_COMP_S;
 
+  /*
+   * 物理平衡角（俯仰配平）：**所有模式**都以它为内环零点。
+   *
+   * 姿态环负责把车维持在这个角度上，所以偏移必须加在姿态环的目标里，
+   * 而不是只在外环出口加。否则 ATTITUDE(0,0) 会变成"压到物理水平"，
+   * 车必然朝一侧加速跑掉——用 ATTITUDE 调内环时就永远看到漂移。
+   *
+   * 语义：所有目标角都以"平衡角"为 0 点
+   *   ATTITUDE(0,0)      = 保持平衡角（原地站住）
+   *   ATTITUDE(5,0)      = 在平衡角基础上再前倾 5°
+   *   POSITION/SPEED 的中间环输出仍是"相对平衡角的修正量"
+   */
+  target_pitch = s_middle_target_pitch + s_attitude_lean_ref_deg;
+
   AttitudeController_Update(&s_attitude_params,
-                            s_middle_target_pitch,
+                            target_pitch,
                             pitch_used,
                             s_pid_input.current_pitch_rate,
                             s_middle_target_yaw_rate,
@@ -1361,13 +1389,20 @@ void PositionController_ResetDerivative(void)
 }
 
 /*
- * 功能：中环共模速度控制器（速度 PD -> 目标倾角）
+ * 功能：中环共模速度控制器（速度 PI(D) -> 目标倾角）
  * 输入：params —— 速度控制器参数；
  *       target_speed / current_speed —— 目标/当前共模速度（m/s）；
  *       dt —— 控制周期（s）
  * 输出：target_pitch —— 目标倾角（deg）
  *
  * 说明：只处理共模/直行速度；yaw 角度由 YawAngleController_Update() 单独处理。
+ *
+ * 积分（ki_speed > 0 时启用）：
+ *   - 作用：消除坡/风等恒定扰动下的站位偏移（纯 P 没有平衡点，会一直漂）；
+ *   - 抗饱和：限的是"积分项贡献 ki*I"（单位 deg），不是 I 本身；
+ *     上限 = max_pitch，并在输出饱和且误差同向时冻结积分；
+ *   - ki_speed = 0 时清零积分，退化为纯 P(D)。
+ * 按 datasheet/调参指南.pdf：速度环默认不加 D（编码器量化噪声会被放大）。
  */
 void SpeedController_Update(const SpeedControllerParams_t *params,
                             float target_speed, float current_speed,
@@ -1376,26 +1411,64 @@ void SpeedController_Update(const SpeedControllerParams_t *params,
 {
   float e_speed = target_speed - current_speed;
   float d_speed = 0.0f;
+  float p_term;
+  float out;
 
   if (dt > 0.0f)
   {
     d_speed = (e_speed - s_speed_last_speed_error) / dt;
   }
 
-  *target_pitch = params->kp_speed * e_speed + params->kd_speed * d_speed;
-  *target_pitch = PID_Clamp(*target_pitch, params->max_pitch);
+  p_term = params->kp_speed * e_speed + params->kd_speed * d_speed;
+  out    = p_term;
+
+  if (params->ki_speed > 0.0f)
+  {
+    float i_term   = params->ki_speed * s_speed_integral;
+    float unsat    = p_term + i_term;
+    uint8_t freeze = 0U;
+
+    /* 条件积分：输出已到限幅且误差还想往同方向推 -> 不再累积 */
+    if ((unsat >= params->max_pitch) && (e_speed > 0.0f))
+    {
+      freeze = 1U;
+    }
+    else if ((unsat <= -params->max_pitch) && (e_speed < 0.0f))
+    {
+      freeze = 1U;
+    }
+
+    if ((freeze == 0U) && (dt > 0.0f))
+    {
+      s_speed_integral += e_speed * dt;
+    }
+
+    /* 按积分项贡献限幅（deg），再把状态反算回去，避免状态与输出不一致 */
+    i_term = params->ki_speed * s_speed_integral;
+    i_term = PID_Clamp(i_term, params->max_pitch);
+    s_speed_integral = i_term / params->ki_speed;
+
+    out = p_term + i_term;
+  }
+  else
+  {
+    s_speed_integral = 0.0f;
+  }
+
+  *target_pitch = PID_Clamp(out, params->max_pitch);
 
   s_speed_last_speed_error = e_speed;
 }
 
 /*
- * 功能：速度/姿态控制器复位（清零微分历史）
+ * 功能：速度控制器复位（清零微分历史与积分）
  * 输入：无
  * 输出：无
  */
 void SpeedController_Reset(void)
 {
   s_speed_last_speed_error = 0.0f;
+  s_speed_integral = 0.0f;
 }
 
 /*

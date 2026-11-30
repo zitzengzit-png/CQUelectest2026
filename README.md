@@ -18,6 +18,9 @@
 
 > **2026-12 仿真自动调参**：新增 `matlab/autotune_pid.m`（坐标模式搜索，不需工具箱）和 `balance_model('api')` 句柄接口；它复用同一套 `params/derive/sim_balance`，对 `kp_pitch / kd_pitch / kp_speed / kp_pos` 做 5 工况（站立/位置阶跃/速度阶跃/推力/坡）加权优化，结果写到 `matlab/logs/tuned_pid.txt`。最优解：`149.0 / 10.30 / 12.0 / 1.44`（J 降 76%，PM@10 ms 40.7°→47.4°，位置阶跃上升 2.55→0.75 s）。**已写入固件**（见下一条）。完整说明见 [`matlab/SIMULATION.md`](matlab/SIMULATION.md)。
 
+> **2026-12 编码器速度滤波：评估后不启用**：加了 20 Hz 一阶低通实测后**已删除**（`Encoder_Update()` 直接输出原始 50 Hz 差分）。依据 `matlab/lpf_study.m` 扫频：滤镜只能把测量误差 RMS 从 2.37 降到 2.15 mm/s（−9%），而代价是速度阶跃超调 5.3%→10.6%(12 Hz)→**21.7%(8 Hz)**，≤6 Hz 位置环发散；20 Hz 虽"零代价"但只把低速纹波压掉一半，收益不值复杂度。**陀螺仪也一律不滤波**（D 项任何低通都吃相位裕度）。真正提升低速测速需 M/T 周期法（要编码器边沿时间戳，受"一引脚一功能"限制，需加线，暂不做）。
+> **2026-12 速度环 PI + 物理平衡角（按 `datasheet/调参指南.pdf`）**：速度环由 PD 改为 **PI**（`PID_SPEED_KI=2.0`、`PID_SPEED_KD=0`——指南明确"速度环不加 D：编码器量化噪声会被微分放大"），积分按"积分项贡献"限幅 + 饱和冻结；新增 `PID_ATT_LEAN_REF_DEG`（**物理平衡角/安装零位合并为一个量**，加在**内环目标**上、**所有模式生效**：`ATTITUDE(0,0)` = 保持平衡角、`ATTITUDE(+5,0)` = 在平衡角上再前倾 5°）与两个无线调参 ID（17=lean_ref、18=ki_speed）。按 ki=2 重新整定其余参数：`KP/KD_PITCH=192/14.80`、`PID_SPEED_KP=14.20`、`PID_POS_KD_DISTANCE=0.106`、`MOTOR_DEADBAND=240/eps=26`、`PID_DELAY_COMP_S=0.011`、yaw `31.5/220/15.94`。效果：0.4 N 坡上偏移 14→8 cm、1.5 N 推力位移 13.2→11.7 cm、回位 1.4→0.94 s、速度阶跃超调 13.1→1.69%（加上 I 后重调）、阶跃超调 3.7→1.0%；PM@10 ms 47.5°。
+
 > **2026-12 参数落固件（14 参数联合整定）**：`autotune_pid` 现在整定**全部可调参数**——共模 11 个（`KP/KD_PITCH`、`KP/KD_SPEED`、`KP/KD_DISTANCE`、`FF_SPEED` 倍率、死区补偿幅值/平滑区、`MAX_PITCH_DEG`、`DELAY_COMP_S`）+ yaw 3 个（`YAW_KP/KI/ANGLE_KP`，按 tau=50/80/150 ms 平均最优）。结果：`PID_ATT_KP_PITCH=151.5`、`KD=11.80`、`PID_SPEED_KP=13.50`、`KD=0.25`、`PID_POS_KP_DISTANCE=1.94`、`KD=0.062`、`MOTOR_DEADBAND_PWM=190`、`PID_DELAY_COMP_S=0.012`、`PID_SPEED_MAX_PITCH_DEG=10.2`、`PID_YAW_KP=30.50`、`PID_YAW_ANGLE_KP=15.75`（`PID_ATT_FF_SPEED=6207`、`PID_YAW_KI=230`、`EPS=20` 保持不变）。相比上一版（`vis_tuned` 固定噪声种子，图见 `matlab/logs/tuned_compare.png`、`tuned_summary.png`）：阶跃上升 0.71→0.58 s、超调 5.95→2.90%、速度阶跃超调 5.63→3.31%、1.5 N 推力位移 14.10→12.13 cm、坡上偏移 17.99→13.83 cm、yaw 90° 上升 0.77→0.47 s，PM@10 ms 49.6°。代价是峰值倾角 8.0→10.7°（贴着 10.2° 限幅）。
 
 
@@ -618,6 +621,7 @@ dt = (now_cycles - last_cycles) / SystemCoreClock
 - 无线调参协议/CubeMX 配置：[`prj/elet2026/tasks/WIRELESS_TUNING.md`](prj/elet2026/tasks/WIRELESS_TUNING.md)
 - MATLAB 无线调参 UI：[`matlab/WirelessTuneUI.m`](matlab/WirelessTuneUI.m)、[`matlab/README.md`](matlab/README.md)
 - 控制仿真（建模 / 自动调参 / 可视化）：[`matlab/SIMULATION.md`](matlab/SIMULATION.md)
+- 公开平衡车工程的 PID 对照与改进清单：[`prj/elet2026/tasks/PID_REFERENCE.md`](prj/elet2026/tasks/PID_REFERENCE.md)
 - OLED 显示字段说明：[`prj/elet2026/tasks/DISPLAY_LEGEND.md`](prj/elet2026/tasks/DISPLAY_LEGEND.md)
 - 原始赛题 PDF：[`target/2026年大学生电子设计竞赛重庆大学校级比赛-B题.pdf`](target/2026年大学生电子设计竞赛重庆大学校级比赛-B题.pdf)
 - CubeMX 配置：[`prj/elet2026/elet2026.ioc`](prj/elet2026/elet2026.ioc)

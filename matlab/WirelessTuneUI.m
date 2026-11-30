@@ -1,4 +1,4 @@
-function WirelessTuneUI
+﻿function WirelessTuneUI
 %WIRELESSTUNEUI Wireless tuning dashboard for the CQU robot.
 %
 %   MATLAB R2025b syntax target.
@@ -35,10 +35,10 @@ app.paramVersion = 0;
 app.paramSeq = 0;
 app.paramId = 0;
 app.imuAge = 0;
-app.logData = zeros(0, 13);
+app.logData = zeros(0, 14);
 app.autoSaveEnabled = true;
 app.autoFile = '';
-app.autoBuf = zeros(0, 13);
+app.autoBuf = zeros(0, 14);
 app.autoLastFlush = tic;
 app.excFig = [];
 app.excTimer = [];
@@ -91,8 +91,12 @@ app.disconnectBtn = uibutton(connPanel, 'Text', '断开', ...
     'ButtonPushedFcn', @(~, ~) disconnectTransport());
 
 app.saveBtn = uibutton(connPanel, 'Text', '保存日志', ...
-    'Position', [240 24 100 28], ...
+    'Position', [240 24 78 28], ...
     'ButtonPushedFcn', @(~, ~) saveLog());
+
+app.analyzeBtn = uibutton(connPanel, 'Text', '分析 CSV', ...
+    'Position', [324 24 66 28], ...
+    'ButtonPushedFcn', @(~, ~) analyzeLastLog());
 
 app.linkLbl = uilabel(connPanel, 'Text', '未连接', ...
     'Position', [10 4 370 22], 'FontColor', [0.55 0.2 0.2]);
@@ -533,7 +537,7 @@ refreshDeviceList();
         app.outputLeft(n, 1) = v.outputLeft;
         app.outputRight(n, 1) = v.outputRight;
         row = [v.timestamp, v.targetDistance, v.targetSpeed, v.actualSpeed, ...
-            v.targetPitch, v.actualPitch, v.targetYaw, v.actualYaw, ...
+            v.targetPitch, v.actualPitch, v.pitchRate, v.targetYaw, v.actualYaw, ...
             v.outputLeft, v.outputRight, v.paramStatus, v.paramVersion, v.mode];
         app.logData(end+1, :) = row;
         if app.autoSaveEnabled && ~isempty(app.autoFile)
@@ -730,6 +734,26 @@ refreshDeviceList();
         end
     end
 
+    function analyzeLastLog()
+        % 优先分析"自动保存"正在写的那个 CSV；没有就弹框选
+        f = '';
+        if isfield(app, 'autoFile') && ~isempty(app.autoFile) && exist(app.autoFile, 'file')
+            f = app.autoFile;
+        end
+        if isempty(f)
+            d = fullfile(fileparts(mfilename('fullpath')), 'logs');
+            if ~exist(d, 'dir'), d = pwd; end
+            [n, p] = uigetfile({'*.csv', 'CSV 日志'}, '选择要分析的 CSV', [d filesep]);
+            if isequal(n, 0), return; end
+            f = fullfile(p, n);
+        end
+        try
+            analyze_csv(f);
+        catch err
+            uialert(app.fig, err.message, '分析失败');
+        end
+    end
+
     function onAutoSaveChanged()
         app.autoSaveEnabled = app.autoSaveCheck.Value;
         if app.connected
@@ -759,14 +783,14 @@ refreshDeviceList();
         end
         fprintf(fid, '%s\n', strjoin(autoHeader(), ','));
         fclose(fid);
-        app.autoBuf = zeros(0, 13);
+        app.autoBuf = zeros(0, 14);
         app.autoLastFlush = tic;
     end
 
     function stopAutoSave()
         flushAutoSave();
         app.autoFile = '';
-        app.autoBuf = zeros(0, 13);
+        app.autoBuf = zeros(0, 14);
     end
 
     function flushAutoSave()
@@ -778,7 +802,7 @@ refreshDeviceList();
         end
         try
             writematrix(app.autoBuf, app.autoFile, 'WriteMode', 'append');
-            app.autoBuf = zeros(0, 13);
+            app.autoBuf = zeros(0, 14);
             app.autoLastFlush = tic;
         catch err
             app.autoSaveCheck.Value = false;
@@ -790,6 +814,7 @@ refreshDeviceList();
     function h = autoHeader()
         h = {'timestamp_ms', 'target_distance_mm', 'target_speed_mm_s', ...
             'actual_speed_mm_s', 'target_pitch_deg', 'actual_pitch_deg', ...
+            'actual_pitch_rate_dps', ...
             'target_yaw_deg', 'actual_yaw_deg', 'output_left_pwm', ...
             'output_right_pwm', 'param_status', 'param_version', 'mode'};
     end
@@ -969,7 +994,9 @@ refreshDeviceList();
             13, 'ki_yaw_rate',      0.0,    0.0,  5000.0,  'PWM/deg';
             14, 'max_pwm',       4199.0,    0.0,  4199.0,  'PWM';
             15, 'max_diff_pwm',  2100.0,    0.0,  4199.0,  'PWM';
-            16, 'max_yaw_integral', 4199.0, 0.0, 4199.0,  'PWM'
+            16, 'max_yaw_integral', 4199.0, 0.0, 4199.0,  'PWM';
+            17, 'lean_ref',         0.0,  -20.0,   20.0,  'deg';
+            18, 'ki_speed',         4.0,    0.0,  100.0,  'deg/m'
         };
     end
 

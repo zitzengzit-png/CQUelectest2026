@@ -33,3 +33,6 @@ matlab/*.csv
 .idea/
 Thumbs.db
 desktop.ini
+
+# 第三方参考工程（仅本地分析，含 GPL 代码，禁止入库）
+others/

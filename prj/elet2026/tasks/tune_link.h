@@ -50,6 +50,8 @@ extern "C" {
 #define TUNE_PARAM_MAX_PWM          14U
 #define TUNE_PARAM_MAX_DIFF_PWM     15U
 #define TUNE_PARAM_MAX_YAW_INTEGRAL 16U
+#define TUNE_PARAM_LEAN_REF         17U   /* 物理平衡角配平，deg */
+#define TUNE_PARAM_KI_SPEED         18U   /* 速度环积分，deg per m */
 
 /* 调参结果状态 */
 #define TUNE_STATUS_OK              0U

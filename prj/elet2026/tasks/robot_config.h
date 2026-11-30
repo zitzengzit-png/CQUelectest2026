@@ -86,31 +86,55 @@
  *       Jp=0.0031、死区 170）；实车需复核。位置阶跃上升 0.77 -> 0.60 s、
  *       稳态误差 0 -> -0.08 cm、超调 2.47 -> 1.66%。 */
 #define PID_POS_KP_DISTANCE           1.94f
-#define PID_POS_KD_DISTANCE           0.062f
+#define PID_POS_KD_DISTANCE           0.106f
 #define PID_POS_MAX_SPEED_MPS         0.5f
 
 /* 速度中环：速度误差（m/s） -> 目标 Pitch（deg）
- * 联合整定的结果；速度阶跃超调 4.97% -> 0.0%，上升 0.18 -> 0.17 s。
- * Kd 抑制"位置/速度差异步"的过冲，量很小（编码器量化噪声大，别再加）。 */
-#define PID_SPEED_KP                  13.50f
-#define PID_SPEED_KD                  0.25f
+ * P：联合整定；速度阶跃超调 5.63 -> 3.31%。
+ * I：消除坡/风下的站位偏移（仿真 0.4 N≈3°：20 cm -> 0.4 cm），单位 deg per m
+ *    （对速度误差积分，积分量的单位是 m）。按"积分项 PWM 贡献"限幅 ±max_pitch，
+ *    饱和且同向时冻结（与 yaw rate 环同一套抗饱和）。
+ * D：按 datasheet/调参指南.pdf §5 的实测结论**保持 0**——编码器量化噪声会被微分
+ *    放大，一加就高频震荡；模型里量化是确定性取整、看不到这点，所以模型曾给出
+ *    0.25，实车不加。 */
+#define PID_SPEED_KP                  14.20f
+#define PID_SPEED_KI                  2.0f
+#define PID_SPEED_KD                  0.0f
 #define PID_SPEED_MAX_PITCH_DEG       10.2f
+
+/*
+ * 物理平衡角（俯仰配平）：小车"刚好能自己站住"时的 pitch 读数，deg。
+ *
+ * 为什么需要：平衡不是绕"IMU 零位"做的，而是绕"物理平衡角"做的
+ * （见 datasheet/调参指南.pdf §8.2）。机械重心不可能正好在轮轴正上方，
+ * 若目标倾角恒为 0，车会持续朝一侧走、位置环留下常值偏差。
+ * 安装零位（IMU 贴装误差）与重心偏移在控制上等效，合并为这一个量。
+ *
+ * 作用范围：**所有模式**（POSITION / SPEED / ATTITUDE）。姿态环负责维持这个角度，
+ *           所以偏移加在内环目标上：ATTITUDE(0,0) = 保持平衡角（原地站住），
+ *           ATTITUDE(+5,0) = 在平衡角基础上再前倾 5°。
+ *           （若只在平衡模式加，ATTITUDE(0,0) 会变成"压到物理水平"，车必然跑偏，
+ *             等于用一个必然漂移的系统去调内环。）
+ * 标定：车放平地、HOLD，从 0 开始每次 ±0.5°，直到前后不漂移（可用无线调参）。
+ */
+#define PID_ATT_LEAN_REF_DEG          0.0f
+
 
 /* yaw 角度环：角度误差（deg） -> 目标 yaw rate（deg/s）
  * 联合整定结果（对 tau_yaw = 50/80/150 ms 平均最优）；90° 阶跃上升 0.77 -> 0.47 s。 */
-#define PID_YAW_ANGLE_KP              15.75f
+#define PID_YAW_ANGLE_KP              15.94f
 #define PID_YAW_ANGLE_KD              0.0f
 
 /* yaw rate 内环：角速度误差（deg/s） -> 差模 PWM
  * 联合整定结果；45°/s 阶跃在 tau=150 ms 时超调 9.2% -> 1.3%。 */
-#define PID_YAW_KP                    30.50f
-#define PID_YAW_KI                    230.0f
+#define PID_YAW_KP                    31.50f
+#define PID_YAW_KI                    220.0f
 
 /* Pitch 内环：Pitch 误差（deg） + pitch_rate（deg/s） -> 共模 PWM
  * 联合整定结果；PM@10 ms 47.4° -> 49.6°，推力位移 13.85 -> 11.85 cm。
  * 实车若出现高频抖，先降 Kd；若回正无力，先升 Kp。 */
-#define PID_ATT_KP_PITCH              151.50f
-#define PID_ATT_KD_PITCH              11.80f
+#define PID_ATT_KP_PITCH              192.00f
+#define PID_ATT_KD_PITCH              14.80f
 
 /*
  * 速度前馈（抵消电机反电动势）：common += PID_ATT_FF_SPEED * current_speed
@@ -125,7 +149,7 @@
  * 总延迟 10 ms（IMU 内部 2 + 传输/运算 6 + 编码器 2）；先用 10 ms 标称值，
  * 实测 IMU 延迟后再改。置 0 表示不补偿。
  */
-#define PID_DELAY_COMP_S              0.012f
+#define PID_DELAY_COMP_S              0.011f
 
 /* 电机驱动 STBY：TB6612 类驱动通常高电平使能，低电平待机 */
 #define MOTOR_STBY_ENABLE_LEVEL       1U
@@ -149,8 +173,8 @@
  *                            干脆、但零交叉抖）；越大越柔和（不易抖、但小指令补偿不足）。
  */
 #define MOTOR_DEADBAND_COMP_ENABLE    1U
-#define MOTOR_DEADBAND_PWM            190.0f
-#define MOTOR_DEADBAND_SMOOTH_EPS     20.0f
+#define MOTOR_DEADBAND_PWM            240.0f
+#define MOTOR_DEADBAND_SMOOTH_EPS     26.0f
 
 /* 目标与输出限幅 */
 #define PID_ATT_TARGET_PITCH_MAX_DEG  30.0f
