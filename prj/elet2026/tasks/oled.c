@@ -11,6 +11,7 @@
 #include <string.h>
 #include "main.h"
 #include "i2c.h"
+#include "mpu6050.h"
 #include "cmsis_os.h"
 #include "oled.h"
 
@@ -326,6 +327,11 @@ void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
     {
       (void)osSemaphoreRelease(s_refresh_sem);
     }
+  }
+  else if ((hi2c != NULL) && (hi2c->Instance == I2C1))
+  {
+    /* I2C1 只服务 MPU6050：转发给驱动侧计数，不影响 OLED 状态 */
+    MPU6050_OnI2CError();
   }
 }
 

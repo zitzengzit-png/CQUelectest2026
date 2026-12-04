@@ -17,6 +17,7 @@
 #include "cmsis_os.h"
 #include "display_task.h"
 #include "oled.h"
+#include "mpu6050.h"
 #include "dwt_time.h"
 #include "pid_task.h"
 #include "control_task.h"
@@ -38,7 +39,7 @@
 #define DISPLAY_BT_CRC_INIT          0xFFFFU
 
 typedef char DisplayTask_BtFrameSizeCheck[
-    (DISPLAY_BT_FRAME_SIZE == 86U) ? 1 : -1];
+    (DISPLAY_BT_FRAME_SIZE == 90U) ? 1 : -1];
 
 /* 私有变量 ------------------------------------------------------------------*/
 static LCD_Data_t s_lcd_data;
@@ -505,13 +506,22 @@ static void DisplayTask_Render(const LCD_Data_t *data)
   DisplayTask_PutSigned(line, &pos, data->output_right, 5U);
   OLED_ShowString(0U, 6U, line);
 
-  /* 第 7 行：左右编码器累计（4x 计数） */
+  /* 第 7 行：MPU6050 未就绪显示故障；就绪时显示左右编码器累计（4x 计数） */
   line[0] = '\0';
   pos = 0U;
-  DisplayTask_PutChar(line, &pos, 'L');
-  DisplayTask_PutSigned(line, &pos, data->encoder_left, 7U);
-  DisplayTask_PutString(line, &pos, " R");
-  DisplayTask_PutSigned(line, &pos, data->encoder_right, 7U);
+
+  if (MPU6050_IsReady() == 0U)
+  {
+    /* MPU6050 初始化失败（I2C 无应答 / WHO_AM_I 不符），占位提示 */
+    DisplayTask_PutString(line, &pos, "MPU:ERR");
+  }
+  else
+  {
+    DisplayTask_PutChar(line, &pos, 'L');
+    DisplayTask_PutSigned(line, &pos, data->encoder_left, 7U);
+    DisplayTask_PutString(line, &pos, " R");
+    DisplayTask_PutSigned(line, &pos, data->encoder_right, 7U);
+  }
   OLED_ShowString(0U, 7U, line);
 }
 

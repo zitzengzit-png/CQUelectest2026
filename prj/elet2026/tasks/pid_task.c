@@ -17,7 +17,12 @@
 #include "pid_task.h"
 #include "imu_task.h"
 #include "encoder.h"
+#include "fast_att.h"
 #include "display_task.h"
+#include "mpu6050.h"
+
+/* FASTIMUDONE 由 freertos.c 创建，由 mpu6050.c 的 DMA 完成回调释放 */
+extern osSemaphoreId_t FASTIMUDONEBinarySemHandle;
 #include "tune_link.h"
 
 /* 私有函数声明 --------------------------------------------------------------*/
@@ -25,6 +30,7 @@ static float PIDTask_Wrap180(float angle);
 static void PIDTask_ResetYawReference(void);
 static float PIDTask_GetYawRelative(void);
 static void PIDTask_UpdateEncoderFeedback(void);
+static void PIDTask_UpdateSchedule(uint8_t new_ms_frame);
 static void PIDTask_UpdateTuningQueue(void);
 static void PIDTask_ApplyParam(uint8_t id, float value);
 static void PIDTask_UpdateDisplayQueue(void);
@@ -94,20 +100,28 @@ static PID_State_t s_pid_state = PID_STATE_STOP;
 static uint8_t s_force_position_outer = 0U;
 
 /*
- * 多环调度计数器：0 ~ PID_OUTER_TICK_DIV-1。
- * PID 基础任务每执行一次前进一格，三环共用这一个计数器：
- *   - 每个 tick（250 Hz）运行内环；
- *   - tick % 5 == 0 运行中环（50 Hz）；
- *   - tick == 0 运行外环（10 Hz）。
- * 所有 tick 在 0 处同时命中，顺序固定为外环 -> 中环 -> 内环。
+ * 多环调度已改为事件驱动（见 PIDTask_UpdateSchedule）：
+ *   - 内环 1 kHz：每个 FASTIMUDONE 拍无条件执行；
+ *   - 中环 250 Hz：每收到一个 MS 帧执行一次；
+ *   - 外环 25 Hz：每 PID_OUTER_PER_MIDDLE(=10) 次中环一次；
+ *   - 控制队列 50 Hz：每 PID_CONTROL_QUEUE_PER_MIDDLE(=5) 次中环一次。
  */
-static uint32_t s_pid_loop_counter = 0U;
 
 /*
  * Controlqueue 轮询计数器：每个 250 Hz 基础 tick 前进一格，0 时读取队列；
  * 250 / 5 = 50 Hz（20 ms）。计数器在所有状态下都运行，不随模式切换复位。
  */
-static uint32_t s_control_queue_counter = 0U;
+/* 控制队列改为事件驱动（s_run_ctrl），旧的计数器已移除 */
+
+/* 事件驱动调度标志（每个 1 kHz tick 由 PIDTask_UpdateSchedule 计算一次） */
+static uint8_t  s_run_middle  = 0U;   /* 250 Hz：每个 MS 帧 */
+static uint8_t  s_run_outer   = 0U;   /*  25 Hz：每 10 次中环 */
+static uint8_t  s_run_ctrl    = 0U;   /*  50 Hz：每 5 次中环 */
+static uint8_t  s_outer_div   = 0U;
+static uint8_t  s_ctrl_div    = 0U;
+
+/* 快路（MPU6050）存活计数：>0 说明 1 kHz 数据曾断流并触发了停机 */
+static uint32_t s_fast_timeout_cnt = 0U;
 
 /*
  * 实测 dt：DWT->CYCCNT 时间戳。
@@ -170,39 +184,58 @@ void StartPIDTask(void *argument)
   for (;;)
   {
     uint32_t loop_start_cycles;
+    uint8_t  new_ms_frame;
 
     /*
-     * PID 只由 USART1 RX DMA 完成中断释放的信号量驱动：
-     * 每次 DMA 完成 -> IMUdatadoneBinarySem -> PID 立即抢占并执行一轮。
-     * 不调用 osDelayUntil()，节拍完全跟随 IMU 的 250 Hz 数据。
+     * 1 kHz 快路：由 MPU6050 的 DRDY(FASTIMUDONE) 驱动。
+     * 若超过 PID_FAST_TIMEOUT_MS 仍拿不到信号量，说明快路传感器断流：
+     * 立即输出 0 并关功率级（这是传感器存活检查，不是状态机超时）。
      */
-    if (osSemaphoreAcquire(IMUdatadoneBinarySemHandle, osWaitForever) != osOK)
+    if (osSemaphoreAcquire(FASTIMUDONEBinarySemHandle,
+                           pdMS_TO_TICKS(PID_FAST_TIMEOUT_MS)) != osOK)
     {
+      s_fast_timeout_cnt++;
+      PIDTask_WriteOutput(0.0f, 0.0f);
+      PIDTask_SetMotorStandby(0U);
       continue;
     }
 
     s_pid_run_count++;
     loop_start_cycles = PIDTask_GetTimestamp();
 
-    /* 解析 DMA 中断保存的原始字节，再取最新姿态/角速度 */
-    (void)IMU_Parse();
-    PIDTask_UpdateIMU();
+    /* ① 编码器 1 kHz 采样：CNT 的唯一读取者（位置 + M/T 测速） */
+    Encoder_Tick1kHz(loop_start_cycles);
+
+    /* ② MS901M 帧（250 Hz）：非阻塞探测，有就解析 */
+    new_ms_frame = 0U;
+    if (osSemaphoreAcquire(IMUdatadoneBinarySemHandle, 0U) == osOK)
+    {
+      (void)IMU_Parse();
+      PIDTask_UpdateIMU();
+      new_ms_frame = 1U;
+
+      /*
+       * ③ 外推锚点：MS 的角度对应的是"更早"的时刻，先用固有延迟把它推到
+       *    当前时刻再锚定，之后由 MPU 角速度积分到下一个 MS 帧。
+       */
+      FastAtt_OnMsFrame(s_pid_input.current_pitch +
+                        s_pid_input.current_pitch_rate * PID_DELAY_COMP_LEGACY_S,
+                        PIDTask_GetTimestamp());
+    }
 
     /* 检测任务停顿是否超过 DWT 32 位回绕保护窗口 */
     PIDTask_CheckTimestampOverflow();
 
-    /*
-     * 调参参数在位置外环之前按 10 Hz 应用；Controlqueue 仍按 50 Hz 读取。
-     */
-    if ((s_pid_run_count % PID_OUTER_TICK_DIV) == 0U)
+    /* ④ 事件驱动调度：中环 250 Hz / 外环 25 Hz / 控制队列 50 Hz */
+    PIDTask_UpdateSchedule(new_ms_frame);
+
+    /* 调参帧：跟中环节拍读取（1 深队列，满即覆盖） */
+    if (s_run_middle != 0U)
     {
       PIDTask_UpdateTuningQueue();
     }
 
-    /*
-     * 状态机之前按 50 Hz 读取 Controlqueue；先更新状态/目标，
-     * 再由下面的 switch 进入新状态。
-     */
+    /* 控制命令：50 Hz；先更新状态/目标，再由下面的 switch 进入新状态 */
     PIDTask_UpdateControlQueue();
 
     switch (s_pid_state)
@@ -264,7 +297,7 @@ void PIDTask_Init(void)
   s_pid_input.target_yaw_rate = 0.0f;
 
   PIDTask_ResetLoopCounter();
-  s_control_queue_counter = 0U;
+  FastAtt_Init();
 
   PIDTask_InitHighResClock();
   PIDTask_ResetLoopTimers();
@@ -475,15 +508,10 @@ static void PIDTask_UpdateTuningQueue(void)
  */
 void PIDTask_UpdateControlQueue(void)
 {
-  if (s_control_queue_counter == 0U)
+  /* 50 Hz：由事件调度在每 5 次中环时置位 */
+  if (s_run_ctrl != 0U)
   {
     PIDTask_ProcessControlQueue();
-  }
-
-  s_control_queue_counter++;
-  if (s_control_queue_counter >= PID_CONTROL_QUEUE_TICK_DIV)
-  {
-    s_control_queue_counter = 0U;
   }
 }
 
@@ -602,31 +630,51 @@ void PIDTask_CheckTimestampOverflow(void)
 }
 
 /*
- * 功能：返回当前多环调度 tick，并推进基础任务计数器
- * 输入：无
- * 输出：当前 tick（0 ~ PID_OUTER_TICK_DIV-1）
+ * 功能：事件驱动调度——由"本拍是否收到 MS 帧"决定中环/外环/控制队列是否执行
+ * 输入：new_ms_frame —— 1 = 本拍收到了新的 MS901M 帧
+ * 输出：无（更新 s_run_middle / s_run_outer / s_run_ctrl）
+ *
+ * 说明：
+ *   中环 250 Hz = 每个 MS 帧一次；
+ *   外环  25 Hz = 每 PID_OUTER_PER_MIDDLE(=10) 次中环一次；
+ *   控制队列 50 Hz = 每 PID_CONTROL_QUEUE_PER_MIDDLE(=5) 次中环一次。
+ *   内环不在本函数里，每个 1 kHz 拍无条件执行。
  */
-uint32_t PIDTask_NextLoopTick(void)
+static void PIDTask_UpdateSchedule(uint8_t new_ms_frame)
 {
-  uint32_t tick = s_pid_loop_counter;
+  s_run_middle = 0U;
+  s_run_outer  = 0U;
+  s_run_ctrl   = 0U;
 
-  s_pid_loop_counter++;
-  if (s_pid_loop_counter >= PID_OUTER_TICK_DIV)
+  if (new_ms_frame == 0U)
   {
-    s_pid_loop_counter = 0U;
+    return;
   }
 
-  return tick;
+  s_run_middle = 1U;
+
+  if (s_outer_div == 0U)
+  {
+    s_run_outer = 1U;
+  }
+  s_outer_div = (uint8_t)((s_outer_div + 1U) % PID_OUTER_PER_MIDDLE);
+
+  if (s_ctrl_div == 0U)
+  {
+    s_run_ctrl = 1U;
+  }
+  s_ctrl_div = (uint8_t)((s_ctrl_div + 1U) % PID_CONTROL_QUEUE_PER_MIDDLE);
 }
 
 /*
- * 功能：把多环调度计数器清零（模式切换后从 tick 0 开始）
+ * 功能：把调度分频计数器清零（模式切换后从"立即执行外环/队列"开始）
  * 输入：无
  * 输出：无
  */
 void PIDTask_ResetLoopCounter(void)
 {
-  s_pid_loop_counter = 0U;
+  s_outer_div = 0U;
+  s_ctrl_div  = 0U;
 }
 
 /*
@@ -636,46 +684,43 @@ void PIDTask_ResetLoopCounter(void)
  */
 void PIDTask_StatePosition(void)
 {
-  uint32_t tick = PIDTask_NextLoopTick();
   uint8_t force_outer = s_force_position_outer;
 
   s_force_position_outer = 0U;
 
   /*
-   * 外环 10 Hz：通常每 25 个基础 tick 执行一次；
-   * 如果本拍刚收到 POSITION 命令，则 force_outer 为 1，无条件立即执行一次。
+   * 外环 25 Hz：由事件调度置位；若本拍刚收到 POSITION 命令
+   * （force_outer=1），无条件立即执行一次，保证换段立刻响应。
    */
-  if ((force_outer != 0U) || ((tick % PID_OUTER_TICK_DIV) == 0U))
+  if ((force_outer != 0U) || (s_run_outer != 0U))
   {
     PIDTask_PositionOuterLoop();
   }
 
-  /* 中环 50 Hz：每 5 个基础 tick 执行一次；必须在外环之后 */
-  if ((tick % PID_MIDDLE_TICK_DIV) == 0U)
+  /* 中环 250 Hz：每个 MS 帧一次；必须在外环之后 */
+  if (s_run_middle != 0U)
   {
     PIDTask_PositionMiddleLoop();
   }
 
-  /* 内环 250 Hz：每个基础 tick 都执行 */
+  /* 内环 1 kHz：每个快路 tick 都执行 */
   PIDTask_AttitudeInnerLoop();
 }
 
 /*
- * 功能：速度模式调度：中环 50 Hz -> 内环 250 Hz（跳过位置外环）
+ * 功能：速度模式调度：中环 250 Hz -> 内环 1 kHz（跳过位置外环）
  * 输入：无（从 s_pid_input 读取目标与反馈）
  * 输出：无（更新左右 PWM）
  */
 void PIDTask_StateSpeed(void)
 {
-  uint32_t tick = PIDTask_NextLoopTick();
-
-  /* 中环 50 Hz：每 5 个基础 tick 执行一次 */
-  if ((tick % PID_MIDDLE_TICK_DIV) == 0U)
+  /* 中环 250 Hz：每个 MS 帧一次 */
+  if (s_run_middle != 0U)
   {
     PIDTask_SpeedMiddleLoop();
   }
 
-  /* 内环 250 Hz：每个基础 tick 都执行 */
+  /* 内环 1 kHz：每个快路 tick 都执行 */
   PIDTask_AttitudeInnerLoop();
 }
 
@@ -780,13 +825,20 @@ void PIDTask_AttitudeInnerLoop(void)
   float pwm_right;
   float target_pitch;
 
+#if (FASTATT_ENABLE != 0U)
   /*
-   * 延迟补偿：总延迟 10 ms（IMU 内部 + 传输/运算 + 编码器），
-   * 用陀螺角速度把倾角外推到"当前时刻"：pitch + pitch_rate * T。
-   * PID_DELAY_COMP_S = 0 时退化为不补偿。
+   * 快路外推：用 MPU 的 1 kHz 角速度把"上一帧 MS 角度"推到当前时刻。
+   * 锚点时已补偿 MS 链路的固有延迟，这里不再重复补偿。
+   */
+  FastAtt_OnGyro(s_pid_input.current_pitch_rate, now);
+  pitch_used = FastAtt_GetPitch();
+#else
+  /*
+   * 旧路径：直接用 MS 角度 + 陀螺外推补全链路延迟（约 11 ms）。
    */
   pitch_used = s_pid_input.current_pitch +
-               s_pid_input.current_pitch_rate * PID_DELAY_COMP_S;
+               s_pid_input.current_pitch_rate * PID_DELAY_COMP_LEGACY_S;
+#endif
 
   /*
    * 物理平衡角（俯仰配平）：**所有模式**都以它为内环零点。
@@ -1295,10 +1347,18 @@ static void PIDTask_UpdateDisplayQueue(void)
       PIDTask_ToInt16(s_pid_input.current_pitch_rate * 10.0f);
   snapshot->output_left = s_pid_output_left;
   snapshot->output_right = s_pid_output_right;
+  snapshot->mpu_pitch_rate_0p1dps =
+      PIDTask_ToInt16(MPU6050_GetPitchRateDps() * 10.0f);
+  snapshot->mpu_status = (int16_t)(((MPU6050_IsReady() != 0U) ? 0x01 : 0x00) |
+                                   ((FastAtt_IsAlive() != 0U)    ? 0x02 : 0x00));
 
   snapshot->loop_time_us = s_pid_loop_time_us;
   snapshot->mode = (uint8_t)s_pid_state;
   snapshot->flags = flags;
+  if (MPU6050_IsReady() != 0U)
+  {
+    snapshot->flags = (uint8_t)(snapshot->flags | LCD_FLAG_MPU_READY);
+  }
   snapshot->imu_ready = IMU_IsReady();
   snapshot->imu_valid = s_imu_data_valid;
 

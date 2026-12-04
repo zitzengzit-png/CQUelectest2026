@@ -48,6 +48,24 @@ uint8_t Encoder_Init(void);
 void Encoder_Update(float *position_m, float *speed_mps);
 
 /*
+ * 功能：1 kHz 采样（PID 内环每拍调用一次），是编码器计数器的唯一读取者
+ * 输入：now_cycles —— 本拍 DWT CYCCNT
+ * 输出：无（结果缓存，通过 Encoder_GetPosition/GetSpeed 读取）
+ * 说明：同时维护 20 ms 滑动窗（M 法）与计数触发窗（T 法），按速度滞回切换。
+ */
+void Encoder_Tick1kHz(uint32_t now_cycles);
+
+/*
+ * 功能：取最近一次 1 kHz 采样得到的共模位置（m）
+ */
+float Encoder_GetPosition(void);
+
+/*
+ * 功能：取最近一次 1 kHz 采样得到的共模速度（m/s）
+ */
+float Encoder_GetSpeed(void);
+
+/*
  * 功能：只读共模位置（不消费计数、不产生速度样本）
  * 输入：position_m —— 输出共模位置（m）
  * 输出：无

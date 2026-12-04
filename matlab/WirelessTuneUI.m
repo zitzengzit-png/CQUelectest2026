@@ -35,10 +35,10 @@ app.paramVersion = 0;
 app.paramSeq = 0;
 app.paramId = 0;
 app.imuAge = 0;
-app.logData = zeros(0, 14);
+app.logData = zeros(0, 16);
 app.autoSaveEnabled = true;
 app.autoFile = '';
-app.autoBuf = zeros(0, 14);
+app.autoBuf = zeros(0, 16);
 app.autoLastFlush = tic;
 app.excFig = [];
 app.excTimer = [];
@@ -53,6 +53,7 @@ app.targetSpeed = zeros(0, 1);
 app.actualSpeed = zeros(0, 1);
 app.targetPitch = zeros(0, 1);
 app.actualPitch = zeros(0, 1);
+app.mpuPitchRate = zeros(0, 1);
 app.targetYaw = zeros(0, 1);
 app.actualYaw = zeros(0, 1);
 app.outputLeft = zeros(0, 1);
@@ -204,7 +205,7 @@ legend(app.axAtt, {'Pitch 目标', 'Pitch 实际', 'Yaw 实际'}, ...
     'Location', 'best');
 hold(app.axAtt, 'off');
 
-app.axOut = uiaxes(fig, 'Position', [430 60 840 250]);
+app.axOut = uiaxes(fig, 'Position', [430 60 840 190]);
 title(app.axOut, '电机 PWM');
 xlabel(app.axOut, '样本');
 ylabel(app.axOut, 'PWM');
@@ -214,6 +215,16 @@ app.hOutL = plot(app.axOut, nan, nan, '-', 'LineWidth', 1.2);
 app.hOutR = plot(app.axOut, nan, nan, '-', 'LineWidth', 1.2);
 legend(app.axOut, {'左轮', '右轮'}, 'Location', 'best');
 hold(app.axOut, 'off');
+
+% 快路 MPU6050 角速度（1 kHz 数据，用于和 MS 角速度对比、观察外推质量）
+app.axMpu = uiaxes(fig, 'Position', [430 256 840 86]);
+title(app.axMpu, 'MPU6050 角速度 (deg/s)');
+xlabel(app.axMpu, '样本');
+ylabel(app.axMpu, 'deg/s');
+grid(app.axMpu, 'on');
+hold(app.axMpu, 'on');
+app.hMpuRate = plot(app.axMpu, nan, nan, '-', 'LineWidth', 1.0);
+hold(app.axMpu, 'off');
 
 app.plotTimer = timer('ExecutionMode', 'fixedRate', ...
     'Period', 0.1, 'TimerFcn', @(~, ~) updatePlots());
@@ -459,7 +470,7 @@ refreshDeviceList();
 
     function onBytes(data)
         app.rxBuf = [app.rxBuf; uint8(data(:))];
-        while numel(app.rxBuf) >= 86
+        while numel(app.rxBuf) >= 90
             idx = find(app.rxBuf(1:end-1) == 170 & ...
                        app.rxBuf(2:end) == 85, 1);
             if isempty(idx)
@@ -469,17 +480,17 @@ refreshDeviceList();
             if idx > 1
                 app.rxBuf = app.rxBuf(idx:end);
             end
-            if numel(app.rxBuf) < 86
+            if numel(app.rxBuf) < 90
                 break;
             end
-            frame = app.rxBuf(1:86);
-            crcRx = double(frame(85)) + 256 * double(frame(86));
-            if (frame(3) ~= 80) || (frame(4) ~= 2) || ...
-                    (crc16_ccitt(frame(1:84)) ~= crcRx)
+            frame = app.rxBuf(1:90);
+            crcRx = double(frame(89)) + 256 * double(frame(90));
+            if (frame(3) ~= 84) || (frame(4) ~= 2) || ...
+                    (crc16_ccitt(frame(1:88)) ~= crcRx)
                 app.rxBuf = app.rxBuf(2:end);
                 continue;
             end
-            app.rxBuf = app.rxBuf(87:end);
+            app.rxBuf = app.rxBuf(91:end);
             app.rxCount = app.rxCount + 1;
             handleFrame(frame);
         end
@@ -491,7 +502,7 @@ refreshDeviceList();
     end
 
     function handleFrame(frame)
-        p = frame(5:84);
+        p = frame(5:88);
         v = struct();
         v.seq = u32le(p(1:4));
         v.timestamp = u32le(p(5:8));
@@ -516,6 +527,8 @@ refreshDeviceList();
         v.paramVersion = u16le(p(75:76));
         v.paramSeq = u16le(p(77:78));
         v.paramId = u16le(p(79:80));
+        v.mpuPitchRate = i16le(p(81:82)) / 10;   % 快路 MPU6050 角速度
+        v.mpuStatus = i16le(p(83:84));           % bit0=就绪 bit1=外推有效
         onTelemetry(v);
     end
 
@@ -532,13 +545,15 @@ refreshDeviceList();
         app.actualSpeed(n, 1) = v.actualSpeed;
         app.targetPitch(n, 1) = v.targetPitch;
         app.actualPitch(n, 1) = v.actualPitch;
+        app.mpuPitchRate(n, 1) = v.mpuPitchRate;
         app.targetYaw(n, 1) = v.targetYaw;
         app.actualYaw(n, 1) = v.actualYaw;
         app.outputLeft(n, 1) = v.outputLeft;
         app.outputRight(n, 1) = v.outputRight;
         row = [v.timestamp, v.targetDistance, v.targetSpeed, v.actualSpeed, ...
             v.targetPitch, v.actualPitch, v.pitchRate, v.targetYaw, v.actualYaw, ...
-            v.outputLeft, v.outputRight, v.paramStatus, v.paramVersion, v.mode];
+            v.outputLeft, v.outputRight, v.paramStatus, v.paramVersion, v.mode, ...
+            v.mpuPitchRate, v.mpuStatus];
         app.logData(end+1, :) = row;
         if app.autoSaveEnabled && ~isempty(app.autoFile)
             app.autoBuf(end+1, :) = row;
@@ -578,6 +593,7 @@ refreshDeviceList();
         set(app.hPitchT, 'XData', app.t, 'YData', app.targetPitch);
         set(app.hPitchA, 'XData', app.t, 'YData', app.actualPitch);
         set(app.hYawA, 'XData', app.t, 'YData', app.actualYaw);
+        set(app.hMpuRate, 'XData', app.t, 'YData', app.mpuPitchRate);
         set(app.hOutL, 'XData', app.t, 'YData', app.outputLeft);
         set(app.hOutR, 'XData', app.t, 'YData', app.outputRight);
         drawnow limitrate;
@@ -599,7 +615,7 @@ refreshDeviceList();
     end
 
     function frame = buildDemoFrame(t, ts, as, tp, ap, ty, ay, ol, or)
-        p = zeros(1, 80, 'uint8');
+        p = zeros(1, 84, 'uint8');
         p = put_u32(p, 1, round(t * 1000));
         p = put_u32(p, 5, round(t * 1000));
         p = put_u32(p, 9, 1);
@@ -626,11 +642,14 @@ refreshDeviceList();
         p = put_u16(p, 75, 1);
         p = put_u16(p, 77, 0);
         p = put_u16(p, 79, 0);
-        frame = zeros(1, 86, 'uint8');
-        frame(1:4) = uint8([170 85 80 2]);
-        frame(5:84) = p;
-        frame(85:86) = uint8([mod(crc16_ccitt(frame(1:84)), 256), ...
-            floor(crc16_ccitt(frame(1:84)) / 256)]);
+        % MPU6050 快路角速度与状态（仿真用合成波形）
+        p = put_i16(p, 81, round(120 * sin(2 * pi * 0.9 * t) * 10));
+        p = put_i16(p, 83, 3);
+        frame = zeros(1, 90, 'uint8');
+        frame(1:4) = uint8([170 85 84 2]);
+        frame(5:88) = p;
+        frame(89:90) = uint8([mod(crc16_ccitt(frame(1:88)), 256), ...
+            floor(crc16_ccitt(frame(1:88)) / 256)]);
     end
 
     function onParamEdit(src, evt)
@@ -783,14 +802,14 @@ refreshDeviceList();
         end
         fprintf(fid, '%s\n', strjoin(autoHeader(), ','));
         fclose(fid);
-        app.autoBuf = zeros(0, 14);
+        app.autoBuf = zeros(0, 16);
         app.autoLastFlush = tic;
     end
 
     function stopAutoSave()
         flushAutoSave();
         app.autoFile = '';
-        app.autoBuf = zeros(0, 14);
+        app.autoBuf = zeros(0, 16);
     end
 
     function flushAutoSave()
@@ -802,7 +821,7 @@ refreshDeviceList();
         end
         try
             writematrix(app.autoBuf, app.autoFile, 'WriteMode', 'append');
-            app.autoBuf = zeros(0, 14);
+            app.autoBuf = zeros(0, 16);
             app.autoLastFlush = tic;
         catch err
             app.autoSaveCheck.Value = false;
@@ -816,7 +835,8 @@ refreshDeviceList();
             'actual_speed_mm_s', 'target_pitch_deg', 'actual_pitch_deg', ...
             'actual_pitch_rate_dps', ...
             'target_yaw_deg', 'actual_yaw_deg', 'output_left_pwm', ...
-            'output_right_pwm', 'param_status', 'param_version', 'mode'};
+            'output_right_pwm', 'param_status', 'param_version', 'mode', ...
+            'mpu_pitch_rate_dps', 'mpu_status'};
     end
 
     function openExcitationWindow()

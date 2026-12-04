@@ -1,4 +1,4 @@
-/**
+﻿/**
   ******************************************************************************
   * @file    robot_config.h
   * @brief   全车可调参数集中配置：任务频率、PID 参数、IMU、编码器、OLED。
@@ -18,22 +18,24 @@
 /* 1. 任务与采样频率                                                          */
 /* ========================================================================== */
 
-/* PID 基础任务：250 Hz，4 ms；由 IMU DMA 完成信号量驱动 */
-#define PID_TASK_PERIOD_MS            4U
+/* PID 基础任务：1 kHz，1 ms；由 MPU6050 的 DRDY(FASTIMUDONE) 驱动 */
+#define PID_TASK_PERIOD_MS            1U
 #define PID_INNER_LOOP_HZ             (1000U / PID_TASK_PERIOD_MS)
 #define PID_INNER_DT_S                ((float)PID_TASK_PERIOD_MS / 1000.0f)
 
-/* 速度/Pitch 中环：50 Hz，20 ms */
-#define PID_MIDDLE_LOOP_HZ            50U
+/* 快路数据存活超时：超过该时间没有 DRDY 就判失效并输出 0（短路刹车） */
+#define PID_FAST_TIMEOUT_MS           3U
+
+/* 速度/Pitch 中环：250 Hz，与 MS901M 的帧同节拍（每帧一次） */
+#define PID_MIDDLE_LOOP_HZ            250U
 #define PID_MIDDLE_PERIOD_MS          (1000U / PID_MIDDLE_LOOP_HZ)
 #define PID_MIDDLE_DT_S               ((float)PID_MIDDLE_PERIOD_MS / 1000.0f)
-#define PID_MIDDLE_TICK_DIV           (PID_INNER_LOOP_HZ / PID_MIDDLE_LOOP_HZ)
 
-/* 位置外环：10 Hz，100 ms */
-#define PID_OUTER_LOOP_HZ             10U
+/* 位置外环：25 Hz，即每 10 次中环一次 */
+#define PID_OUTER_LOOP_HZ             25U
 #define PID_OUTER_PERIOD_MS           (1000U / PID_OUTER_LOOP_HZ)
 #define PID_OUTER_DT_S                ((float)PID_OUTER_PERIOD_MS / 1000.0f)
-#define PID_OUTER_TICK_DIV            (PID_INNER_LOOP_HZ / PID_OUTER_LOOP_HZ)
+#define PID_OUTER_PER_MIDDLE          (PID_MIDDLE_LOOP_HZ / PID_OUTER_LOOP_HZ)
 
 /* 各环 dt 上限，防止任务停顿后 D/I 项异常放大 */
 #define PID_INNER_DT_MAX_S            0.020f
@@ -43,10 +45,10 @@
 /* DWT 32 位计数器回绕保护 */
 #define PID_DT_OVERFLOW_GUARD_MS      20000U
 
-/* Controlqueue 轮询：50 Hz，20 ms，即每 5 个 250 Hz tick 一次 */
+/* Controlqueue 轮询：50 Hz，即每 5 次中环一次 */
 #define PID_CONTROL_QUEUE_LOOP_HZ     50U
 #define PID_CONTROL_QUEUE_PERIOD_MS   (1000U / PID_CONTROL_QUEUE_LOOP_HZ)
-#define PID_CONTROL_QUEUE_TICK_DIV    (PID_INNER_LOOP_HZ / PID_CONTROL_QUEUE_LOOP_HZ)
+#define PID_CONTROL_QUEUE_PER_MIDDLE  (PID_MIDDLE_LOOP_HZ / PID_CONTROL_QUEUE_LOOP_HZ)
 
 /* 主控任务：50 Hz，20 ms */
 #define CONTROL_TASK_PERIOD_MS        20U
@@ -149,7 +151,14 @@
  * 总延迟 10 ms（IMU 内部 2 + 传输/运算 6 + 编码器 2）；先用 10 ms 标称值，
  * 实测 IMU 延迟后再改。置 0 表示不补偿。
  */
-#define PID_DELAY_COMP_S              0.011f
+#define PID_DELAY_COMP_S              0.002f   /* 快路外推已补偿 MS 延迟，这里只补 MPU 的 DLPF+I2C */
+#define PID_DELAY_COMP_LEGACY_S       0.011f   /* FASTATT_ENABLE=0 时沿用的旧补偿（MS 全链路） */
+
+/* 快路姿态外推（predict-reset）：MS 角度做锚点，MPU 角速度做帧间积分 */
+#define FASTATT_ENABLE                1U       /* 0 = 退回“MS 角度 + 旧延迟补偿” */
+#define FASTATT_JUMP_MAX_DEG          0.5f     /* 单帧允许的最大修正量（跳变门控） */
+#define FASTATT_MS_LOST_MS            50U      /* 超过该时间没有 MS 帧 → 停止外推 */
+#define FASTATT_DT_MAX_S              0.010f   /* 单步积分 dt 上限，防跳变 */
 
 /* 电机驱动 STBY：TB6612 类驱动通常高电平使能，低电平待机 */
 #define MOTOR_STBY_ENABLE_LEVEL       1U
@@ -257,15 +266,32 @@
 #define IMU_YAW_RATE_SIGN             1.0f
 #define IMU_PITCH_GYRO_AXIS           1     /* 0=Gx, 1=Gy, 2=Gz */
 
+/* MPU6050 快路角速度（I2C1 + DMA + DRDY/PA15 外部中断）
+ * 只提供角速度，不提供角度；角度由 MS901M 的融合结果提供。
+ */
+#define MPU6050_I2C_ADDR              (0x68U << 1)  /* AD0 接 GND → 7 位地址 0x68 */
+#define MPU6050_PITCH_AXIS            0             /* 0=Gx, 1=Gy, 2=Gz；X 轴为 pitch */
+#define MPU6050_PITCH_RATE_SIGN       1.0f          /* 实测反向时改 -1.0f */
+#define MPU6050_GYRO_LSB_PER_DPS      131.0f        /* ±250 dps 量程 */
+#define MPU6050_GYRO_BIAS_DPS         0.0f          /* 静止零偏，标定后填 */
+#define MPU6050_DLPF_CFG              0x01U         /* 188 Hz → 陀螺 ODR = 1 kHz */
+#define MPU6050_INT_PIN_CFG_VALUE     0x30U         /* 推挽 + 高有效 + 锁存 + 任意读清 */
+#define MPU6050_I2C_TIMEOUT_MS        10U
+#define MPU6050_FAST_SEM_MAX          3U            /* FASTIMUDONE 计数信号量上限 */
+
 /* TIM3/TIM4 正交编码器 */
 #define ENCODER_QUADRATURE_FACTOR     4U
 #define ENCODER_COUNTS_PER_REV        1540.0f  /* 25GA370 编码器 385 线/轮圈 × 4，四倍频后的计数/圈 */
 #define ENCODER_INIT_COUNT            6554U
 #define ENCODER_LEFT_SIGN             (+1)
 #define ENCODER_RIGHT_SIGN            (+1)
-#define ENCODER_NOMINAL_DT_S          0.020f
-#define ENCODER_DT_MAX_S              0.100f
-#define ENCODER_UPDATE_GAP_MS         200U
+/* 1 kHz 采样下的测速参数（M/T 法） */
+#define ENCODER_SPD_RING              20U      /* 20 个 1 ms 块 = 20 ms 滑动窗 */
+#define ENCODER_MT_MIN_COUNTS         16U      /* T 法：累计满 16 个计数出一个样本 */
+#define ENCODER_MT_SWITCH_UP_MPS      0.18f    /* 超过 → 切 M 法（固定时间窗） */
+#define ENCODER_MT_SWITCH_DOWN_MPS    0.13f    /* 低于 → 切回 T 法（滞回） */
+#define ENCODER_MT_TIMEOUT_MS         500U     /* 超时仍不足 N 个计数 → 判 0 */
+#define ENCODER_NOMINAL_DT_S          0.001f   /* 1 kHz 标称（DWT 不可用时回退） */
 
 /*
  * 轮径与轮距（实车实测，2026-12）：
@@ -316,11 +342,12 @@
 #define LCD_FLAG_IMU_VALID            (1U << 1)
 #define LCD_FLAG_IMU_STALE            (1U << 2)
 #define LCD_FLAG_QUEUE_DROP           (1U << 3)
+#define LCD_FLAG_MPU_READY            (1U << 4)   /* MPU6050 已初始化并就绪 */
 
 #define LCD_IMU_STALE_MS              100U
 
 /* dataToLCDQueue 元素大小；必须与 CubeMX 中 dataToLCDQueue itemsize 一致 */
-#define LCD_QUEUE_ITEM_SIZE           80U
+#define LCD_QUEUE_ITEM_SIZE           84U
 
 #endif /* __ROBOT_CONFIG_H */
 

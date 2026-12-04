@@ -167,7 +167,7 @@ void PIDTask_ResetLoopTimers(void);
 void PIDTask_CheckTimestampOverflow(void);
 
 /* 多环调度：基础 250 Hz tick 由内置计数器分频 */
-uint32_t PIDTask_NextLoopTick(void);
+/* 多环调度已改为事件驱动：由 MS 帧计数决定中环/外环，见 pid_task.c */
 void PIDTask_ResetLoopCounter(void);
 void PIDTask_PositionOuterLoop(void);
 void PIDTask_PositionMiddleLoop(void);

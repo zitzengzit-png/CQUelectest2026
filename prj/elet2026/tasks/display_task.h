@@ -80,6 +80,10 @@ typedef struct
   uint16_t param_version;     /* 成功应用参数后递增 */
   uint16_t param_seq;         /* 最近一次调参帧序号 */
   uint16_t param_id;          /* 最近一次参数 ID */
+
+  /* 快路（MPU6050）诊断：追加在末尾，保证前面所有字段偏移不变 */
+  int16_t mpu_pitch_rate_0p1dps;   /* MPU 的 pitch 角速度，0.1°/s */
+  int16_t mpu_status;              /* bit0=就绪 bit1=MS帧新鲜(外推有效) */
 } LCD_Data_t;
 
 /* 编译期确认完整快照与 CubeMX 的 itemsize 一致；不一致会在这里报错 */

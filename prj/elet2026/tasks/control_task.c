@@ -67,6 +67,7 @@
 #include "pid_task.h"
 #include "imu_task.h"
 #include "encoder.h"
+#include "mpu6050.h"
 #include "line_sensor.h"
 #include "tune_link.h"
 
@@ -1186,10 +1187,23 @@ static void ControlTask_BuzzerTimerCallback(void *argument)
  *
  * KEY0 改为 PE4 GPIO 轮询，由 ControlTask_UpdateKey0 处理；
  * 这里只负责 KEY_UP 的运行状态循环。DEBUG 不进入 KEY_UP 循环。
+ *
+ * 另外转发 MPU6050 的 DRDY(PA15/EXTI15)：只启动 DMA 读，不做其它工作。
  */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
   uint32_t now;
+
+  /*
+   * MPU6050 DRDY：1 kHz 高频路径。
+   * 只启动 6 字节 I2C1 DMA 读后立即返回；换算、时间戳、释放 FASTIMUDONE
+   * 全部在 DMA 完成中断里（mpu6050.c）完成。
+   */
+  if (GPIO_Pin == INT_Pin)
+  {
+    (void)MPU6050_StartRead();
+    return;
+  }
 
   if (GPIO_Pin == KEY_UP_Pin)
   {
