@@ -299,7 +299,7 @@ static float s_sm5_target_yaw_deg = 0.0f;
 static int16_t s_sm5_heading_0p1deg = 0;
 
 /* KEY_UP EXTI 消抖时间戳（ms） */
-static volatile uint32_t s_keyup_last_tick = 0U;
+static volatile uint32_t s_keymode_last_tick = 0U;
 
 /* 前/后 8 路传感器原始电平：0/1，下标 0..7 对应 x1..x8 */
 static uint8_t s_front_sensor_levels[LINE_SENSOR_COUNT];
@@ -483,7 +483,7 @@ static void ControlTask_Init(void)
   s_key0_stable = (HAL_GPIO_ReadPin(KEY0_GPIO_Port, KEY0_Pin) ==
                    CONTROL_KEY0_ACTIVE_LEVEL) ? 1U : 0U;
   s_key0_last_tick = HAL_GetTick();
-  s_keyup_last_tick = HAL_GetTick();
+  s_keymode_last_tick = HAL_GetTick();
 
   s_control_wake_tick = osKernelGetTickCount();
 
@@ -1205,14 +1205,14 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     return;
   }
 
-  if (GPIO_Pin == KEY_UP_Pin)
+  if (GPIO_Pin == KEYMODE_Pin)
   {
     now = HAL_GetTick();
-    if ((now - s_keyup_last_tick) < CONTROL_KEY_DEBOUNCE_MS)
+    if ((now - s_keymode_last_tick) < CONTROL_KEY_DEBOUNCE_MS)
     {
       return;
     }
-    s_keyup_last_tick = now;
+    s_keymode_last_tick = now;
 
     switch (currentstatemachine)
     {

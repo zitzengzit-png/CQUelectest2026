@@ -1,4 +1,4 @@
-﻿/* USER CODE BEGIN Header */
+/* USER CODE BEGIN Header */
 /**
   ******************************************************************************
   * File Name          : freertos.c
@@ -143,7 +143,7 @@ void MX_FREERTOS_Init(void) {
   FASTIMUDONEBinarySemHandle = osSemaphoreNew(1, 1, &FASTIMUDONEBinarySem_attributes);
 
   /* USER CODE BEGIN RTOS_SEMAPHORES */
-  /* 确保初�?�为 0：PID 只能�?? USART1 RX DMA 完成中断释放后运�?? */
+  /* 确保初�?�为 0：PID 只能�??? USART1 RX DMA 完成中断释放后运�??? */
   (void)osSemaphoreAcquire(IMUdatadoneBinarySemHandle, 0U);
   /* USER CODE END RTOS_SEMAPHORES */
 
@@ -156,7 +156,7 @@ void MX_FREERTOS_Init(void) {
   ControlqueueHandle = osMessageQueueNew (1, 6, &Controlqueue_attributes);
 
   /* creation of dataToLCDQueue */
-  dataToLCDQueueHandle = osMessageQueueNew (1, 84, &dataToLCDQueue_attributes);
+  dataToLCDQueueHandle = osMessageQueueNew (1, 80, &dataToLCDQueue_attributes);
 
   /* creation of paramQueue */
   paramQueueHandle = osMessageQueueNew (1, 68, &paramQueue_attributes);
@@ -193,7 +193,7 @@ void MX_FREERTOS_Init(void) {
 
 /* USER CODE BEGIN Header_StartDefaultTask */
 /**
-  * @brief  初始化任务：完成 IMU 初始化后永久挂起，不再参与调�??
+  * @brief  初始化任务：完成 IMU 初始化后永久挂起，不再参与调�???
   * @param  argument: Not used
   * @retval None
   */
@@ -203,14 +203,14 @@ void StartDefaultTask(void *argument)
   /* USER CODE BEGIN StartDefaultTask */
   (void)argument;
 
-  /* 先启�?? TIM3/TIM4 正交编码器，初始 CNT=6554�??16 位�?�量�?? 1/10�?? */
+  /* 先启�??? TIM3/TIM4 正交编码器，初始 CNT=6554�???16 位�?�量�??? 1/10�??? */
   (void)Encoder_Init();
 
-  /* 初始�?? ATK-MS901M：配�?? 921600 / 250 Hz / 九轴，并启动 USART1 RX DMA */
+  /* 初始�??? ATK-MS901M：配�??? 921600 / 250 Hz / 九轴，并启动 USART1 RX DMA */
 
   /*
-   * 初始化失败时每秒重试�??次；重试期间 osDelay 让出 CPU，controlTask 仍可运行�??
-   * 成功后再永久挂起，把 CPU 全部留给 PID/controlTask�??
+   * 初始化失败时每秒重试�???次；重试期间 osDelay 让出 CPU，controlTask 仍可运行�???
+   * 成功后再永久挂起，把 CPU 全部留给 PID/controlTask�???
    */
   while (IMU_Init() == 0U)
   {
@@ -218,11 +218,11 @@ void StartDefaultTask(void *argument)
   }
 
   /*
-   * MPU6050（快路角速度，1 kHz）：
-   *   1) 先把 FASTIMUDONE 从初值 1 清到 0，PID 才会真正等待 DRDY；
-   *   2) 初始化失败时每秒重试（未就绪期间 displayTask 显示 "MPU:ERR"）。
-   * 本函数含约 160 ms 阻塞延时与阻塞式 I2C，只能放在这个一次性初始化任务里，
-   * 不能放进 1 kHz 的 PID 任务。
+   * MPU6050（快路角速度�?1 kHz）：
+   *   1) 先把 FASTIMUDONE 从初�? 1 清到 0，PID 才会真正等待 DRDY�?
+   *   2) 初始化失败时每秒重试（未就绪期间 displayTask 显示 "MPU:ERR"）�??
+   * 本函数含�? 160 ms 阻塞延时与阻塞式 I2C，只能放在这个一次�?�初始化任务里，
+   * 不能放进 1 kHz �? PID 任务�?
    */
   (void)osSemaphoreAcquire(FASTIMUDONEBinarySemHandle, 0U);
   while (MPU6050_Init() == 0U)
@@ -232,9 +232,9 @@ void StartDefaultTask(void *argument)
   }
 
   /*
-   * defaultTask 优先�?? 44，只负责�??次�?�初始化�??
-   * 初始化完成后必须永久挂起，否则会持续占用 CPU，PID/controlTask 无法运行�??
-   * 用循环包住挂起：即使被意�?? vTaskResume，也会立刻再次挂起�??
+   * defaultTask 优先�??? 44，只负责�???次�?�初始化�???
+   * 初始化完成后必须永久挂起，否则会持续占用 CPU，PID/controlTask 无法运行�???
+   * 用循环包住挂起：即使被意�??? vTaskResume，也会立刻再次挂起�??
    */
   for (;;)
   {
