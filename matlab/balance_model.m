@@ -558,7 +558,7 @@ else
    nd_a = nd; nd_r = nd;
 end
 th = th0_deg*pi/180; thd = 0; x = 0; xd = xd0;
-hth = th*ones(1,nd_a+1); hthd = thd*ones(1,nd_r+1);
+hth = th*ones(1,nd_a+1); hthd = thd*ones(1,nd_r+1); hthd_slow = thd*ones(1,nd_a+1);
 th_est = th;
 th_ref = 0; v_ref = 0; v_meas = 0; u_hold = 0; i_pos = 0; i_v = 0; v_filt = 0;
 e_pos_last = 0; e_v_last = 0;                       % 与固件一致：进入模式时清微分历史
@@ -652,7 +652,7 @@ for i = 1:n
   end
    % ---- FastAtt anchor: each MS frame resets the extrapolated angle ----
    if use_fa && mod(i-1,n_mid)==0
-      th_est = hth(1) + hthd(1)*P.Tcomp;
+      th_est = hth(1) + hthd_slow(1)*P.Tcomp;   % 锚点用“与角度同延迟”的 MS 角速度
    end
   % ---- 250 Hz inner loop (ZOH: u held between ticks) ----
   if mod(i-1,n_in)==0
@@ -708,7 +708,7 @@ for i = 1:n
   acc = Am\bb;
   xd = xd + acc(1)*dt; x = x + xd*dt;
   thd = thd + acc(2)*dt; th = th + thd*dt;
-  hth = [hth(2:end), th]; hthd = [hthd(2:end), thd];
+  hth = [hth(2:end), th]; hthd = [hthd(2:end), thd]; hthd_slow = [hthd_slow(2:end), thd];
   rec_t(i)=t; rec_th(i)=th*180/pi; rec_v(i)=xd; rec_x(i)=x; rec_u(i)=u_hold; rec_F(i)=Fd;
 rec_vm(i)=v_meas;
 end
