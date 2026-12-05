@@ -180,6 +180,58 @@ if ~isempty(pr) && ~isempty(ap)
     pf('互相关峰值(归一)', cm2, '-');
 end
 
+% ---------------- MPU6050 快路（可选列） ----------------
+mr = c('mpu_pitch_rate_dps');
+msc = c('mpu_status');
+
+if ~isempty(mr) || ~isempty(msc)
+    ph('MPU6050 快路');
+end
+
+if ~isempty(mr)
+    pf('mean', mean(mr), 'deg/s');
+    pf('std', std(mr), 'deg/s');
+    pf('RMS', sqrt(mean(mr.^2)), 'deg/s');
+    pf('p-p', max(mr) - min(mr), 'deg/s');
+    pf('max|rate|', max(abs(mr)), 'deg/s');
+end
+
+if ~isempty(msc)
+    msr = round(msc);
+    pf('就绪占比 (bit0)', 100 * mean(bitand(msr, 1) ~= 0), '%');
+    pf('外推有效占比 (bit1)', 100 * mean(bitand(msr, 2) ~= 0), '%');
+    pf('状态取值个数', numel(unique(msr)), '-');
+end
+
+% 两路角速度对比：MPU（1 kHz）vs MS901M（250 Hz）
+if ~isempty(mr) && ~isempty(pr) && (numel(mr) == numel(pr))
+    dlt = mr - pr;
+    pf('mean(MPU - MS)', mean(dlt), 'deg/s');
+    pf('std(MPU - MS)', std(dlt), 'deg/s');
+
+    k_slope = NaN;
+    r2 = NaN;
+    if std(pr) > 0
+        pp = polyfit(pr, mr, 1);
+        k_slope = pp(1);
+        sst = sum((mr - mean(mr)).^2);
+        if sst > 0
+            r2 = 1 - sum((mr - polyval(pp, pr)).^2) / sst;
+        end
+    end
+    pf('回归斜率 MPU/MS', k_slope, '-');
+    pf('回归 R^2', r2, '-');
+
+    if std(pr) > 0 && std(mr) > 0
+        t3 = corrcoef(pr, mr);
+        pf('corr(MS rate, MPU rate)', t3(1, 2), '-');
+    end
+
+    [lg3, cm3] = xc_lag(pr, mr, dt);
+    pf('两路互相关滞后', lg3 * 1e3, 'ms');
+    pf('互相关峰值(归一)', cm3, '-');
+end
+
 % ---------------- 图 ----------------
 draw_report(t, tp, ap, ts_, as_, uc, ud, fs, logdir_of(fname), fname, pr);
 end

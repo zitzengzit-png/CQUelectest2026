@@ -11,6 +11,11 @@ column headers remain English so they continue to match the firmware definitions
 > **2026-11-30 协议更新（1 kHz 架构）**：遥测帧 **90 B**（payload **84 B**），
 > CSV 由 14 列扩到 **16 列**（新增 `mpu_pitch_rate_dps`、`mpu_status`），
 > 并新增「MPU6050 角速度」波形轴。**旧版 UI 无法解析新固件**，请使用本目录最新脚本。
+>
+> `analyze_csv.m` 同步新增 **「MPU6050 快路」** 统计段：MPU 角速度的
+> mean/std/RMS/p-p/max、`mpu_status` 的 bit0（就绪）/bit1（外推有效）占比，
+> 以及**两路角速度对比**（`mean(MPU−MS)`、回归斜率、R²、相关系数、互相关滞后、峰值）。
+> 这两组量可直接用来核查 MPU 的**轴选择与符号**是否正确、以及 MS901M 链路的**真实延迟**。
 
 ## Run
 
