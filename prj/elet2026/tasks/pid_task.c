@@ -821,16 +821,27 @@ void PIDTask_AttitudeInnerLoop(void)
   float dt = PIDTask_CalculateDt(now, &s_pid_last_inner_cycles,
                                  PID_INNER_DT_S, PID_INNER_DT_MAX_S);
   float pitch_used;
+  float rate_used;
   float pwm_left;
   float pwm_right;
   float target_pitch;
 
+  /*
+   * 角速度来源：优先用 MPU6050 的 **1 kHz 快路**；MPU 未就绪时退回 MS901M 的 250 Hz，
+   * 保证传感器降级后仍有阻尼项（不会因为没有 D 项而直接倒下）。
+   */
+  rate_used = MPU6050_GetPitchRateDps();
+  if (MPU6050_IsReady() == 0U)
+  {
+    rate_used = s_pid_input.current_pitch_rate;
+  }
+
 #if (FASTATT_ENABLE != 0U)
   /*
-   * 快路外推：用 MPU 的 1 kHz 角速度把"上一帧 MS 角度"推到当前时刻。
+   * 快路外推：用 1 kHz 角速度把"上一帧 MS 角度"推到当前时刻。
    * 锚点时已补偿 MS 链路的固有延迟，这里不再重复补偿。
    */
-  FastAtt_OnGyro(s_pid_input.current_pitch_rate, now);
+  FastAtt_OnGyro(rate_used, now);
   pitch_used = FastAtt_GetPitch();
 #else
   /*
@@ -857,7 +868,7 @@ void PIDTask_AttitudeInnerLoop(void)
   AttitudeController_Update(&s_attitude_params,
                             target_pitch,
                             pitch_used,
-                            s_pid_input.current_pitch_rate,
+                            rate_used,
                             s_middle_target_yaw_rate,
                             s_pid_input.current_yaw_rate,
                             s_pid_input.current_speed,
