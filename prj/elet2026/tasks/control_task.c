@@ -305,16 +305,6 @@ static volatile uint32_t s_keymode_last_tick = 0U;
 static volatile uint8_t  s_run_armed = 0U;
 static volatile uint32_t s_keystart_last_tick = 0U;
 
-/* Requirement-1 stand check: 3 s window, 15 cm allowance */
-static uint8_t  s_stand_active = 0U;
-static uint32_t s_stand_t0_ms = 0U;
-static float    s_stand_x0_m = 0.0f;
-static float    s_stand_max_dev_m = 0.0f;
-static uint8_t  s_stand_result = 0U;    /* 0=none 1=pass 2=fail */
-static float    s_stand_dev_cm = 0.0f;
-
-#define CONTROL_STAND_WINDOW_MS   3000U
-#define CONTROL_STAND_MAX_DEV_M   0.150f
 
 /* 前/后 8 路传感器原始电平：0/1，下标 0..7 对应 x1..x8 */
 static uint8_t s_front_sensor_levels[LINE_SENSOR_COUNT];
@@ -332,7 +322,6 @@ static float s_lf_start_position_m = 0.0f;
 static void ControlTask_Init(void);
 static void ControlTask_Update(void);
 static void ControlTask_UpdateKeyState(void);
-static void ControlTask_UpdateStandCheck(void);
 static void ControlTask_StateIdle(void);
 static void ControlTask_StateDebug(void);
 static void ControlTask_StateHold(void);
@@ -573,7 +562,6 @@ static void ControlTask_Update(void)
 
   /* KEY0 只在任务上下文轮询，避免 EXTI4 与 KEYSTATE 冲突 */
   ControlTask_UpdateKeyState();
-  ControlTask_UpdateStandCheck();
 }
 
 /*
@@ -1207,24 +1195,19 @@ static void ControlTask_BuzzerTimerCallback(void *argument)
 }
 
 /*
- * 功能：KEY_UP EXTI 回调
+ * 功能：EXTI 回调（所有外部中断共用入口）
  * 输入：GPIO_Pin —— 触发中断的引脚
  * 输出：无
  *
- * KEY0 改为 PE4 GPIO 轮询，由 ControlTask_UpdateKeyState 处理；
- * 这里只负责 KEY_UP 的运行状态循环。DEBUG 不进入 KEY_UP 循环。
- *
+ * KEYMODE  (PB0/EXTI0，下降沿=按下)：运行状态循环 2->3->4->5->2，并解除 START 启动标志
+ * KEYSTATE (PC4/EXTI4，下降沿=按下)：GPIO 轮询，由 ControlTask_UpdateKeyState 处理
+ * KEYSTART (PC3/EXTI3，上升沿=松手)：仅置位 s_run_armed，让已选模式开始动作
  * 另外转发 MPU6050 的 DRDY(PA15/EXTI15)：只启动 DMA 读，不做其它工作。
  */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
   uint32_t now;
 
-  /*
-   * MPU6050 DRDY：1 kHz 高频路径。
-   * 只启动 6 字节 I2C1 DMA 读后立即返回；换算、时间戳、释放 FASTIMUDONE
-   * 全部在 DMA 完成中断里（mpu6050.c）完成。
-   */
   if (GPIO_Pin == KEYSTART_Pin)
   {
     now = HAL_GetTick();
@@ -1234,19 +1217,16 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     }
     s_keystart_last_tick = now;
 
-    /* released -> arm the selected mode */
+    /* KEYSTART: 按下->松手产生上升沿，仅置位启动标志（不做 3 s/15 cm 判定） */
     s_run_armed = 1U;
-
-    if (currentstatemachine == CONTROL_STATE_HOLD)
-    {
-      s_stand_active    = 1U;
-      s_stand_t0_ms     = now;
-      s_stand_x0_m      = Encoder_GetPosition();
-      s_stand_max_dev_m = 0.0f;
-      s_stand_result    = 0U;
-    }
     return;
   }
+
+  /*
+   * MPU6050 DRDY：1 kHz 高频路径。
+   * 只启动 6 字节 I2C1 DMA 读后立即返回；换算、时间戳、释放 FASTIMUDONE
+   * 全部在 DMA 完成中断里（mpu6050.c）完成。
+   */
   if (GPIO_Pin == INT_Pin)
   {
     (void)MPU6050_StartRead();
@@ -2474,35 +2454,4 @@ const uint8_t *ControlTask_GetRunTriggerLevels(void)
   return s_run_trigger_levels;
 }
 
-/*
- * Function: 3 s stand check (requirement 1). Called every control period.
- */
-static void ControlTask_UpdateStandCheck(void)
-{
-  float    x;
-  float    d;
-  uint32_t now;
-
-  if (s_stand_active == 0U)
-  {
-    return;
-  }
-
-  x = Encoder_GetPosition();
-  d = fabsf(x - s_stand_x0_m);
-  if (d > s_stand_max_dev_m)
-  {
-    s_stand_max_dev_m = d;
-  }
-
-  now = HAL_GetTick();
-  if ((now - s_stand_t0_ms) >= CONTROL_STAND_WINDOW_MS)
-  {
-    s_stand_active  = 0U;
-    s_stand_dev_cm  = s_stand_max_dev_m * 100.0f;
-    s_stand_result  = (s_stand_max_dev_m <= CONTROL_STAND_MAX_DEV_M) ? 1U : 2U;
-    s_run_armed     = (s_stand_result == 1U) ? 1U : 0U;
-    ControlTask_BuzzerBeepOneSecond();
-  }
-}
 /************************ (C) COPYRIGHT *****END OF FILE***********************/
