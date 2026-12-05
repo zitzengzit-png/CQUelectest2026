@@ -368,6 +368,35 @@ for ki = [4 8 16]
             ki, Rb.x_end*100, Rb.max_tilt, Rs.overshoot, (Rs.x_end-0.30)*100);
 end
 
+%% 12. Current firmware architecture: 1 kHz inner + FastAtt (vs legacy)
+Pfa = P; Pfa.fastatt = 1; Pfa.Td_ang = 0.011; Pfa.Td_rate = 0.002;
+Pfa.Tcomp = 0.011;   % = PID_DELAY_COMP_LEGACY_S
+Pld = P; Pld.fastatt = 0;
+fprintf('\n[12] 1 kHz inner + FastAtt vs legacy (same gains)\n');
+fprintf('  %-10s %-14s %10s %10s\n','case','metric','legacy','1k+FA');
+S12 = cell(4,2);
+c12 = { 'release5','stand',5.0,0,4.0,[];
+        'push1.5N','stand',0,0,4.0,[0.5 0.65 1.5];
+        'pos0.30','position',0,0.30,4.0,[];
+        'spd0.40','speed',0,0.40,3.0,[] };
+for k = 1:size(c12,1)
+  nm=c12{k,1}; md=c12{k,2}; th0=c12{k,3}; rf=c12{k,4}; Ts=c12{k,5}; pu=c12{k,6};
+  if isempty(pu), dz=[]; else, dz=struct('push',pu); end
+  R0 = sim_balance(Pld,D,Kp_sim,Kd_sim,Pld.Td_imu,th0,0,md,P.kp_speed,P.kp_pos,rf,Ts,true,dz);
+  R1 = sim_balance(Pfa,D,Kp_sim,Kd_sim,Pfa.Td_imu,th0,0,md,P.kp_speed,P.kp_pos,rf,Ts,true,dz);
+  S12{k,1}=R0; S12{k,2}=R1;
+  fprintf('  %-10s %-14s %10.3f %10.3f\n',nm,'max|tilt| deg',R0.max_tilt,R1.max_tilt);
+  fprintf('  %-10s %-14s %10.2f %10.2f\n','','max|x| cm',R0.max_x*100,R1.max_x*100);
+  fprintf('  %-10s %-14s %10.3f %10.3f\n','','settle s',R0.settle,R1.settle);
+  if strcmp(md,'position')
+    fprintf('  %-10s %-14s %10.3f %10.3f\n',' ','rise s',R0.rise,R1.rise);
+    fprintf('  %-10s %-14s %10.2f %10.2f\n',' ','overshoot %',R0.overshoot,R1.overshoot);
+  end
+  if strcmp(md,'speed')
+    fprintf('  %-10s %-14s %10.3f %10.3f\n',' ','v_end m/s',R0.v_end,R1.v_end);
+  end
+end
+
 %% 11. 保存一份仿真快照给 vis_balance.m / vis_attitude.m / vis_stand.m
 here = fileparts(mfilename('fullpath'));
 if isempty(here), here = pwd; end
@@ -440,7 +469,8 @@ P.t_delay_comp = C.PID_DELAY_COMP_S;
 P.Td_imu = 0.010;
 P.Td_enc = 0.010;
 % ---- 50 Hz 编码器速度量化 LSB ----
-P.enc_lsb = pi*C.WHEEL_DIAMETER_M/C.ENCODER_COUNTS_PER_REV / P.T_mid;
+P.speed_win = 0.020;   % 固件 M/T：20 ms 滑动窗（高速段）
+P.enc_lsb = pi*C.WHEEL_DIAMETER_M/C.ENCODER_COUNTS_PER_REV / P.speed_win;
 % 编码器速度低通：**固件不启用**（评估见 SIMULATION.md §8.8）。
 % 这里保留开关只为 lpf_study.m 能复现评估，默认 0 = 不滤波。
 P.spd_lpf_hz = 0.0;
@@ -515,8 +545,16 @@ dt = 0.001; n = round(Tsim/dt); nd = max(1,round(Td/dt));
 n_in  = max(1,round(P.T_inner/dt));    % 4   -> 250 Hz
 n_mid = max(1,round(P.T_mid/dt));      % 20  -> 50 Hz
 n_out = max(1,round(P.T_out/dt));      % 100 -> 10 Hz
+use_fa = isfield(P,'fastatt') && (P.fastatt ~= 0);
+if use_fa
+   nd_a = max(1,round(P.Td_ang/dt));   % MS 角度链路延迟
+   nd_r = max(1,round(P.Td_rate/dt));  % MPU 角速度延迟
+else
+   nd_a = nd; nd_r = nd;
+end
 th = th0_deg*pi/180; thd = 0; x = 0; xd = xd0;
-hth = th*ones(1,nd+1); hthd = thd*ones(1,nd+1);
+hth = th*ones(1,nd_a+1); hthd = thd*ones(1,nd_r+1);
+th_est = th;
 th_ref = 0; v_ref = 0; v_meas = 0; u_hold = 0; i_pos = 0; i_v = 0; v_filt = 0;
 e_pos_last = 0; e_v_last = 0;                       % 与固件一致：进入模式时清微分历史
 Tpred = Td;
@@ -607,6 +645,10 @@ for i = 1:n
         th_ref = th_deg*pi/180;
      end
   end
+   % ---- FastAtt anchor: each MS frame resets the extrapolated angle ----
+   if use_fa && mod(i-1,n_mid)==0
+      th_est = hth(1) + hthd(1)*P.Tcomp;
+   end
   % ---- 250 Hz inner loop (ZOH: u held between ticks) ----
   if mod(i-1,n_in)==0
      th_m = hth(1); thd_m = hthd(1);
@@ -614,11 +656,14 @@ for i = 1:n
         th_m  = th_m  + dist.noise(1)*randn;
         thd_m = thd_m + dist.noise(2)*randn;
      end
-     if use_pred
-        th_used = th_m + thd_m*Tpred;
-     else
-        th_used = th_m;
-     end
+      if use_fa
+         th_est  = th_est + thd_m*dt;      % 1 kHz integration
+         th_used = th_est;
+      elseif use_pred
+         th_used = th_m + thd_m*Tpred;
+      else
+         th_used = th_m;
+      end
      u  = Kp*(th_used-th_ref) + Kd*thd_m + P.ff_speed*v_meas;
      u  = max(min(u,P.u_max),-P.u_max);
      % ---- 摩擦前馈补偿（与固件 PIDTask_ApplyDeadband 逐字一致）----
