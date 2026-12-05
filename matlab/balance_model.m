@@ -376,7 +376,7 @@ fprintf('\n[12] 1 kHz inner + FastAtt vs legacy (same gains)\n');
 fprintf('  %-10s %-14s %10s %10s\n','case','metric','legacy','1k+FA');
 S12 = cell(4,2);
 c12 = { 'release5','stand',5.0,0,4.0,[];
-        'push1.5N','stand',0,0,4.0,[0.5 0.65 1.5];
+        'push1.5N','position',0,0,4.0,[0.5 0.65 1.5];
         'pos0.30','position',0,0.30,4.0,[];
         'spd0.40','speed',0,0.40,3.0,[] };
 for k = 1:size(c12,1)
@@ -471,6 +471,11 @@ P.Td_enc = 0.010;
 % ---- 50 Hz 编码器速度量化 LSB ----
 P.speed_win = 0.020;   % 固件 M/T：20 ms 滑动窗（高速段）
 P.enc_lsb = pi*C.WHEEL_DIAMETER_M/C.ENCODER_COUNTS_PER_REV / P.speed_win;
+% 当前固件默认：FastAtt 预测-重置外推（P.fastatt=0 可退回旧路径做对比）
+P.fastatt = 1;
+P.Td_ang  = 0.011;   % MS901M 角度链路延迟（= PID_DELAY_COMP_LEGACY_S）
+P.Td_rate = 0.002;   % MPU6050 角速度链路延迟（DLPF 1.9 ms + I2C 0.2 ms）
+P.Tcomp   = 0.011;   % 锚点外推补偿量
 % 编码器速度低通：**固件不启用**（评估见 SIMULATION.md §8.8）。
 % 这里保留开关只为 lpf_study.m 能复现评估，默认 0 = 不滤波。
 P.spd_lpf_hz = 0.0;
