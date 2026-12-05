@@ -4,6 +4,21 @@
 > 对应实现：`tasks/pid_task.c` / `tasks/pid_task.h`  
 > 所有频率、PID 增益和限幅值集中定义在 `tasks/robot_config.h`。  
 > 说明：图中限幅值来自当前宏定义；PID 参数目前仍为 `0.0f`，结构正确但尚未实车整定。
+
+> **2026-11-30 架构变更**：下面的 Mermaid 图与标注反映**变更前**的 250/50/10 Hz 结构。
+> 当前实现请以 [`ARCH_1KHZ.md`](ARCH_1KHZ.md) 为准。新旧对应：
+>
+> | 项 | 变更前 | 变更后 |
+> | --- | --- | --- |
+> | 内环节拍源 | MS901M 250 Hz | **MPU6050 DRDY 1 kHz**（`FASTIMUDONE`） |
+> | 内环 | 250 Hz | **1 kHz** |
+> | 中环 | 50 Hz（`tick % 5`） | **250 Hz**（每个 MS 帧） |
+> | 外环 | 10 Hz（`tick % 25`） | **25 Hz**（每 10 次中环） |
+> | 控制队列 | 50 Hz | 50 Hz（每 5 次中环） |
+> | 测速 | 20 ms 固定窗 @50 Hz | **M/T**：高速 20 ms 滑动窗 / 低速计数触发 N=16 |
+> | 姿态 | MS 角度 + 固定 11 ms 外推 | **predict-reset**（MS 锚点 + MPU 1 kHz 积分） |
+> | 快照/遥测 | 80 B / 86 B | **84 B / 90 B** |
+> | 调度 | `PIDTask_NextLoopTick()` 分频 | **`PIDTask_UpdateSchedule()` 事件驱动** |
 >
 > `controlTask` 负责生成 POSITION/SPEED 目标（调参、原地停止、路径测试、巡线/对齐、四次 zigzag）；
 > 本文只描述 PID 内部三环，状态机与巡线公式见 [`CONTROL_TASK.md`](CONTROL_TASK.md)。
@@ -33,14 +48,16 @@ flowchart TD
 
 | 对象 | 频率 / 周期 | 触发方式 | 说明 |
 |---|---:|---|---|
-| ATK-MS901M IMU | 250 Hz / 4 ms | USART3 RX DMA 完成 | 28 B/周期，姿态 + 陀螺/加速度 |
-| `StartPIDTask` | 约 250 Hz | `IMUdatadoneBinarySem` | 不调用 `osDelayUntil()`，跟随 IMU 帧 |
+| MPU6050 快路 | **1 kHz / 1 ms** | `EXTI15_10`（PA15 DRDY）→ I2C1 DMA → `FASTIMUDONE` | 6 B/帧，pitch 角速度 |
+| ATK-MS901M 角度锚点 | 250 Hz / 4 ms | USART3 RX DMA 完成 | 28 B/周期，姿态 + 陀螺/加速度 |
+| `StartPIDTask` | **1 kHz** | `FASTIMUDONE`（3 ms 存活超时） | 不调用 `osDelayUntil()`，跟随 MPU DRDY |
 | `controlTask` | 50 Hz / 20 ms | `osDelayUntil()` | 赛题流程、路径状态机、Controlqueue 生产者 |
-| `Controlqueue` 轮询 | 50 Hz / 20 ms | 每个 250 Hz tick 分频（每 5 tick） | 读模式与目标 |
-| 位置外环 | 10 Hz / 100 ms | `tick % 25 == 0` | 位置 PD -> 目标速度 |
-| 中环 | 50 Hz / 20 ms | `tick % 5 == 0` | 速度 PD、yaw 角度 PD |
-| 内环 | 250 Hz / 4 ms | 每个 tick | Pitch PD + yaw rate PI -> PWM |
-| 调试快照 | 50 Hz / 20 ms | PID 250 Hz 分频 | 80 B `LCD_Data_t`（含 IMU 时间戳）；USART6 50 Hz，OLED 按 DMA 就绪刷新 |
+| `Controlqueue` 轮询 | 50 Hz / 20 ms | 每 5 次中环（`s_run_ctrl`） | 读模式与目标 |
+| 位置外环 | **25 Hz / 40 ms** | 每 10 次中环（`s_run_outer`） | 位置 PD -> 目标速度 |
+| 中环 | **250 Hz / 4 ms** | 每个 MS 帧（`s_run_middle`） | 速度 PD、yaw 角度 PD |
+| 内环 | **1 kHz / 1 ms** | 每个 `FASTIMUDONE` | Pitch PD（外推角）+ yaw rate PI -> PWM |
+| 编码器采样 | **1 kHz / 1 ms** | PID 内环 | 位置缓存 + M/T 测速（高速滑动窗 / 低速计数触发） |
+| 调试快照 | 50 Hz / 20 ms | 每 20 次内环 | **84 B** `LCD_Data_t`（含 MPU 角速度/状态）；USART6 50 Hz 发 **90 B**，OLED 按 DMA 就绪刷新 |
 | OLED 显示 | 约 20~25 Hz | 独立 `displayTask` | 只读调试快照和运行计数，不参与控制 |
 
 > `defaultTask` 优先级 44 只做初始化；PID 为 28，`controlTask` 为 13，`displayTask` 为 8。  

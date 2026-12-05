@@ -4,6 +4,9 @@
 
 主控使用 STM32F407ZGT6，软件基于 STM32CubeMX + FreeRTOS + Keil MDK。当前仓库包含 ATK-MS901M 九轴姿态采集（USART3 + DMA）、三环 PID、差速控制到电机 PWM 抽象的控制骨架。
 
+> **2026-11-30 架构变更（1 kHz 内环）**：内环改由 **MPU6050（I2C1 + DMA1 Stream0 + PA15/EXTI15，DRDY→`FASTIMUDONE`）** 以 **1 kHz** 驱动；MS901M 只提供 **250 Hz** 绝对角度锚点。中环 **250 Hz**（每 MS 帧一次）、外环 **25 Hz**（每 10 次中环）、控制队列 **50 Hz**（每 5 次中环），全部事件驱动，**不再有 tick 分频**。测速改为 **M/T 法**（高速 20 ms 滑动窗 / 低速计数触发 N=16）；姿态用 **predict-reset 外推**（MS 角度锚点 + MPU 角速度积分）。
+> **权威说明见 [`prj/elet2026/tasks/ARCH_1KHZ.md`](prj/elet2026/tasks/ARCH_1KHZ.md)**。下文出现的 `250 / 50 / 10 Hz`、`PID_TASK_PERIOD_MS=4`、`PIDTask_NextLoopTick()`、`80 B / 86 B` 等均为**变更前**的历史描述。
+
 > **2026-11 架构变更**：IMU 已从 MPU6050（I2C1 + TIM7）换成 **ATK-MS901M 九轴（USART3 921600 + DMA1 Stream1 + `IMUdatadoneBinarySem`）**。PID 任务由 DMA 完成信号量驱动，不再使用 `osDelayUntil()`；新增 `controlTask` 骨架。下文涉及 MPU6050、TIM7、IMUtask 的段落为历史描述。
 
 > **转向架构（2026-11）**：编码器只提供共模位置/速度；yaw 使用 ATK-MS901M 九轴相对角（位置模式首次进入时归零）；位置模式 Controlqueue `value2` = 目标 yaw 角，单位 0.1°；速度模式 `value2` = 目标 yaw rate，单位 1°/s，不使用 yaw 零点；中环位置模式做 yaw 角度 PD → 目标 yaw rate 限幅，速度模式直接限幅；内环 yaw rate PI → 差模 PWM；**不再使用编码器差模，也不再使用 yaw 2 状态 Kalman**。
@@ -54,14 +57,15 @@
 | 对象 | 两轮自平衡自动行驶小车 |
 | 主控 | STM32F407ZGT6，168 MHz |
 | RTOS | FreeRTOS / CMSIS-RTOS2 |
-| 姿态传感器 | ATK-MS901M 九轴，USART3（PB10/PB11）921600，DMA1 Stream1 28 B/周期 |
+| 姿态传感器（角度锚点） | ATK-MS901M 九轴，USART3（PB10/PB11）921600，DMA1 Stream1 28 B/周期，**250 Hz** |
+| 角速度传感器（快路） | **MPU6050**，I2C1（PB6/PB7）400 kHz + DMA1 Stream0，DRDY=PA15/EXTI15，**1 kHz** |
 | 执行器 | 左右直流电机，TIM2 PWM（20 kHz）+ 方向 GPIO + STBY |
-| 反馈 | TIM3/TIM4 正交编码器（共模位置/速度）；yaw 由 ATK-MS901M 九轴提供 |
+| 反馈 | TIM3/TIM4 正交编码器（4 倍频，1 kHz 采样 → 位置 + M/T 测速）；yaw 由 ATK-MS901M 提供 |
 | 按键 | KEY_UP=PA0（运行状态切换）；KEY0=PE4（GPIO 轮询，HOLD/STOP ↔ DEBUG）；START 留待下一版 |
 | 提示 | TIM11_CH1=PF7/BEEP_LED，蜂鸣器 + LED，2500→50 Hz 频率扫描 |
-| 控制结构 | controlTask 五流程 → Controlqueue → PID 位置 10 Hz / 速度 50 Hz / 姿态 250 Hz |
-| 通信 | `Controlqueue` 48 位命令，50 Hz 轮询；`dataToLCDQueue` 80 B，50 Hz |
-| 调试串口 | USART6：PG14 TX / PC7 RX，115200 8N1；TX DMA2 Stream6 发 86 B 遥测，RX DMA2 Stream1 收 64 B 调参帧 |
+| 控制结构 | controlTask 五流程 → Controlqueue → PID **位置 25 Hz / 速度 250 Hz / 姿态 1 kHz**（事件驱动） |
+| 通信 | `Controlqueue` 48 位命令，**50 Hz** 轮询；`dataToLCDQueue` **84 B**，50 Hz |
+| 调试串口 | USART6：PG14 TX / PC7 RX，115200 8N1；TX DMA2 Stream6 发 **90 B** 遥测，RX DMA2 Stream1 收 64 B 调参帧 |
 | 构建 | Keil MDK-ARM 5 / `prj/elet2026/MDK-ARM/elet2026.uvprojx` |
 
 赛题禁止使用图像传感器/摄像头；本工程不使用视觉，姿态与运动反馈分别来自 ATK-MS901M 和编码器。完整题目原文与逐条释义见 [`target/README.md`](target/README.md)。
@@ -172,9 +176,9 @@ Controlqueue ───►│ PID 状态机（STOP/POSITION/SPEED）│
                                 │ 目标位置/速度/差模量
                                 ▼
        ┌──────────────────────────────────────────┐
-       │ 位置外环 10 Hz（仅 POSITION）             │
-       │ 速度中环 50 Hz                            │
-       │ 姿态/yaw rate 内环 250 Hz                 │
+       │ 位置外环 25 Hz（仅 POSITION）             │
+       │ 速度中环 250 Hz                           │
+       │ 姿态/yaw rate 内环 1 kHz                  │
        └──────────────────┬───────────────────────┘
                           │ 左右 PWM
                           ▼
@@ -218,14 +222,18 @@ TIM7 2 ms
 
 - `Encoder_Init()`：启动 TIM3/TIM4 编码器接口，CNT 初始值设为
   **6554**（16 位总量 65536 的约 1/10）；
-- `Encoder_Update(&position_m, &speed_mps)`：PID 中环 50 Hz 每 20 ms 调用一次，
-  用 `int16_t` 差值累计，自动处理 16 位回绕，并转换为 m / m·s⁻¹；
-- `Encoder_PeekCommonPosition(&position_m)`：**只读位置、不消费计数**。进入/更新
-  位置模式时用它锁存起点（`PIDTask_StartPositionMode()`）。不能用
-  `Encoder_Update()` 锁存：它和中环可能落在同一个 4 ms tick 内，第二次增量为 0、
-  dt 退化为标称 20 ms，会注入一个 **0 m/s 的假速度样本**（`PID_ATT_FF_SPEED=6207`
-  时相当于约 2.5 k 计数的共模冲击）；`Encoder_PeekCommonPosition()` 不动
-  `s_last_*` / `s_left_total` / dt 时间戳，速度窗口保持完整；
+- **`Encoder_Tick1kHz(now_cycles)`：1 kHz 采样，是编码器计数器的唯一读取者**。
+  PID 内环每拍调用一次，用 `int16_t` 差值累计（自动处理 16 位回绕），同时维护：
+  - **位置缓存**：`(左+右)/2 × 0.1550 mm`，与任何窗口无关；
+  - **20 ms 滑动窗（M 法）**：20 深环形缓冲，增量维护 `Σ` 与真实跨度，
+    高速段直接用它；
+  - **计数触发窗（T 法）**：累计满 `ENCODER_MT_MIN_COUNTS = 16` 个计数后，
+    用 DWT 实测时间算速度；低速段用它（10 mm/s 时相对误差从 ±77% 降到 ±0.2%）；
+  - 两者按 `ENCODER_MT_SWITCH_UP/DOWN_MPS`（0.18 / 0.13 m/s）**带滞回切换**，
+    500 ms 内不足 N 个计数判为 0；
+- `Encoder_GetPosition()` / `Encoder_GetSpeed()`：中环读取上面两个缓存；
+- `Encoder_Update(&position_m, &speed_mps)`：**已退化为"读缓存"**，仅为兼容旧调用点保留，
+  不再读取硬件；`Encoder_PeekCommonPosition()` 同理（`PIDTask_StartPositionMode()` 仍调用它锁存起点）；
 - 只计算共模量，并由 PID 内部写入 `s_pid_input.current_position/current_speed`；
   PID 不向其他任务暴露反馈写入接口。
 
@@ -235,7 +243,7 @@ TIM7 2 ms
 > **四倍频与米制**：TIM3/TIM4 使用 `TIM_ENCODERMODE_TI12`，硬件 4 倍频。
 > 实测（2026-12）：25GA370 编码器 385 线/轮圈、76 mm 轮径、左右轮中心距 170 mm；
 > `ENCODER_COUNTS_PER_REV = 385 × 4 = 1540`，即每个计数 ≈ 0.1550 mm。
-> `Encoder_Update()` 用 `π × 轮径 / 1540` 把共模计数转换为 m / m·s⁻¹。
+> 共模计数用 `π × 轮径 / 1540` 转换为 m / m·s⁻¹。
 > 轮距 `WHEEL_TRACK_M` 当前预留给差速/里程计，共模控制暂未使用。
 
 位置模式由 `PositionController_Start()` 锁存共模起点，因此位置反馈应传**累计值**，不要传增量。
@@ -264,7 +272,7 @@ TIM7 2 ms
 | 任务 | 入口 | 优先级 | 周期/触发 | 栈 | 职责 |
 | --- | --- | --- | --- | --- | --- |
 | defaultTask | `StartDefaultTask` | `osPriorityHigh4`（44） | 初始化一次后永久挂起 | 256 words | `Encoder_Init()`、`IMU_Init()` |
-| PID | `StartPIDTask` | `osPriorityNormal4`（28） | `IMUdatadoneBinarySem` 驱动，约 250 Hz | 256 words | IMU 解析、三环 PID、Controlqueue、显示快照 |
+| PID | `StartPIDTask` | `osPriorityNormal4`（28） | `FASTIMUDONE` 驱动，**1 kHz** | 512 words | MPU 解析、姿态外推、三环 PID、编码器 1 kHz 采样、Controlqueue、显示快照 |
 | controlTask | `StartcontrolTask` | `osPriorityLow5`（13） | 20 ms（50 Hz） | 512 words | 五流程、按键、巡线、对齐、蜂鸣器 |
 | displayTask | `StartdisplayTask` | `osPriorityLow`（8） | 队列事件驱动 | 256 words | 50 Hz 快照；USART6 50 Hz，OLED 按 DMA 就绪刷新（约 20~25 Hz） |
 
@@ -281,56 +289,66 @@ defaultTask > PID > controlTask > displayTask
 | 对象 | 类型 | 深度/初值 | 用途 |
 | --- | --- | --- | --- |
 | `Controlqueue` | 消息队列 | 深度 1，项 6 字节 | controlTask → PID 命令 |
-| `dataToLCDQueue` | 消息队列 | 深度 1，项 80 字节 | PID → displayTask 快照（含 IMU 时间戳） |
-| `IMUdatadoneBinarySem` | 二值信号量 | 创建后 acquire 到 0 | USART3 RX DMA 完成通知 |
+| `dataToLCDQueue` | 消息队列 | 深度 1，项 **84 字节** | PID → displayTask 快照（含 IMU 时间戳、MPU 角速度/状态） |
+| `IMUdatadoneBinarySem` | 二值信号量 | 创建后 acquire 到 0 | USART3 RX DMA 完成通知（MS901M，250 Hz） |
+| `FASTIMUDONEBinarySem` | 二值信号量 | 创建后 acquire 到 0 | I2C1 DMA 完成通知（MPU6050，1 kHz） |
 
-> `IMUdatadoneBinarySem` 在 `MX_FREERTOS_Init()` 创建后立即 acquire 到 0，PID 只由 USART3 RX DMA 完成中断释放后运行。
+> `IMUdatadoneBinarySem` 在 `MX_FREERTOS_Init()` 创建后立即 acquire 到 0，用于通知"MS901M 有新帧"；
+> `FASTIMUDONEBinarySem` 同样被清 0（在 `StartDefaultTask` 里），用于 1 kHz 唤醒 PID 任务。
 
-### 5.3 PID 任务时间结构
+### 5.3 PID 任务时间结构（1 kHz 事件驱动）
 
-PID 基础循环标称 **4 ms（250 Hz）**，实际由 IMU USART3 RX DMA 完成信号量触发：
+内环由 **MPU6050 的 DRDY** 驱动，标称 **1 ms（1 kHz）**：
 
 ```c
-PID_TASK_PERIOD_MS = 4U;   /* 标称 250 Hz */
+PID_TASK_PERIOD_MS = 1U;   /* 标称 1 kHz */
 ```
 
 任务循环顺序（不再调用 `osDelayUntil()`）：
 
 ```c
-osSemaphoreAcquire(IMUdatadoneBinarySemHandle, osWaitForever);
-IMU_Parse();                     /* 解析 DMA 快照 */
-PIDTask_UpdateIMU();             /* 取最新姿态/角速度 */
-PIDTask_CheckTimestampOverflow();/* DWT 32 位回绕保护 */
-PIDTask_UpdateControlQueue();    /* 计数器分频，实际 50 Hz */
-switch (s_pid_state) { ... }     /* 三环状态机 */
+osSemaphoreAcquire(FASTIMUDONEBinarySemHandle, pdMS_TO_TICKS(3));  /* 3 ms 快路存活超时 */
+Encoder_Tick1kHz(loop_start_cycles);       /* 编码器唯一读取者：位置 + M/T 测速 */
+if (osSemaphoreAcquire(IMUdatadoneBinarySemHandle, 0) == osOK) {    /* 250 Hz，非阻塞 */
+    IMU_Parse();
+    PIDTask_UpdateIMU();
+    FastAtt_OnMsFrame(...);                /* MS 角度作为外推锚点 */
+}
+PIDTask_CheckTimestampOverflow();          /* DWT 32 位回绕保护 */
+PIDTask_UpdateSchedule(new_ms_frame);      /* 生成 s_run_middle / s_run_outer / s_run_ctrl */
+PIDTask_UpdateControlQueue();              /* 仅 50 Hz 时隙真正读队列 */
+switch (s_pid_state) { ... }               /* 三环状态机 */
 PIDTask_UpdateLoopTime(...);
-PIDTask_UpdateDisplayQueue();    /* 50 Hz 快照 */
+PIDTask_UpdateDisplayQueue();              /* 50 Hz 快照 */
 ```
 
-三环分频：
+三环与队列的调度（全部由"是否收到 MS 帧"驱动，**没有 tick 分频**）：
 
-| 环 | 频率 | 周期 | 执行条件 |
+| 环 | 频率 | 周期 | 触发条件 |
 | --- | --- | --- | --- |
-| 内环（姿态/yaw rate） | 250 Hz | 4 ms | 每个基础 tick |
-| 中环（速度） | 50 Hz | 20 ms | `tick % 5 == 0` |
-| 外环（位置） | 10 Hz | 100 ms | `tick % 25 == 0` |
+| 内环（姿态/yaw rate） | **1 kHz** | 1 ms | 每个 `FASTIMUDONE` |
+| 中环（速度） | **250 Hz** | 4 ms | 收到一帧 MS901M（`new_ms_frame`） |
+| 外环（位置） | **25 Hz** | 40 ms | 每 `PID_OUTER_PER_MIDDLE = 10` 次中环 |
+| 控制队列 | **50 Hz** | 20 ms | 每 `PID_CONTROL_QUEUE_PER_MIDDLE = 5` 次中环 |
 
-`s_pid_loop_counter` 是**循环执行次数计数器**，不是真实时间计时器：
+`PIDTask_UpdateSchedule()` 用两个 8 位计数器 `s_outer_div` / `s_ctrl_div` 生成三个标志：
 
-- `POSITION`/`SPEED` 每执行一次状态函数增加 1；
-- `tick` 范围 0~24，计到 25 回零；
-- `STOP` 不运行控制环，不增加该计数器；
-- 模式切换时清零，下一拍从 0 开始；
-- 如果 IMU 任务抢占导致某一拍晚到，它不会补加多次。
+- `s_run_middle`：本拍有 MS 帧 → 中环执行；
+- `s_run_outer`：`s_outer_div == 0` → 外环执行；
+- `s_run_ctrl`：`s_ctrl_div == 0` → 读取 Controlqueue。
 
-因此实际控制 `dt` 由共享 DWT 时间戳测量，而不是假设每拍一定 4 ms。
+模式切换时 `PIDTask_ResetLoopCounter()` 把两个分频计数器清零，使新模式第一次中环立即执行外环与队列读取。
 
-### 5.4 Controlqueue 轮询
+**快路超时保护**：`osSemaphoreAcquire` 只等 3 ms（`PID_FAST_TIMEOUT_MS`）。超时说明 MPU6050 断流，立即 `WriteOutput(0,0)` + `SetMotorStandby(0)` 后 `continue`，避免带着最后的占空比冲出去。
 
-`PIDTask_UpdateControlQueue()` 每个基础 tick 被调用，但只有 `s_control_queue_counter == 0` 时才真正读取队列：
+各环 `dt` 仍由共享 DWT 时间戳实测，`PID_INNER_DT_S` / `PID_MIDDLE_DT_S` / `PID_OUTER_DT_S` 只作为标称回退值。
+
+### 5.4 Controlqueue 轮询（50 Hz）
+
+`PIDTask_UpdateControlQueue()` 每个 1 kHz 拍都会被调用，但只在 `s_run_ctrl != 0` 时真正读取队列：
 
 ```text
-250 Hz / 5 = 50 Hz（20 ms）
+中环 250 Hz / 5 = 50 Hz（20 ms）
 ```
 
 Controlqueue 在状态机 `switch` 之前读取：
@@ -353,12 +371,12 @@ Controlqueue 在状态机 `switch` 之前读取：
 ### 6.1 位置模式：`PID_STATE_POSITION`
 
 ```text
-共模位置 PD 10 Hz → 目标速度
+共模位置 PD 25 Hz → 目标速度
                          ↓
-共模速度 PD 50 Hz → 目标倾角 → 姿态 PD 250 Hz → 共模 PWM
-差模位置 PD 10 Hz → 目标差模速度（脉冲/s）
+共模速度 PD 250 Hz → 目标倾角 → 姿态 PD 1 kHz → 共模 PWM
+差模位置 PD 25 Hz → 目标差模速度（脉冲/s）
                          ↓ × PID_YAW_DEG_PER_DIFF_PULSE
-中环限幅 50 Hz → 目标 yaw rate（deg/s）→ yaw rate PI 250 Hz → 差模 PWM
+中环限幅 250 Hz → 目标 yaw rate（deg/s）→ yaw rate PI 1 kHz → 差模 PWM
 ```
 
 - 外环：`PositionController_Update()`，`dt` 由 DWT 实测；
@@ -377,8 +395,8 @@ PWM_R = PWM_common + PWM_diff
 Controlqueue value1 → 目标共模速度
 Controlqueue value2 → 目标差模速度（脉冲/s）
           ↓ × PID_YAW_DEG_PER_DIFF_PULSE
-速度 PD 50 Hz → 目标倾角 → 姿态 PD 250 Hz → 共模 PWM
-目标 yaw rate 50 Hz 限幅 → yaw rate PI 250 Hz → 差模 PWM
+速度 PD 250 Hz → 目标倾角 → 姿态 PD 1 kHz → 共模 PWM
+目标 yaw rate 250 Hz 限幅 → yaw rate PI 1 kHz → 差模 PWM
 ```
 
 ### 6.3 控制器参数
@@ -481,7 +499,7 @@ TIM2 当前已配置 `Prescaler=0、Period=4199`，APB1 定时器时钟 84 MHz�
 | `10` | 速度 | 目标共模速度（mm/s） | 目标 yaw rate（1°/s，不使用 yaw 零点） |
 | `11` | 姿态（只跑内环） | 目标 Pitch 角（0.1°） | 目标 yaw rate（1°/s） |
 
-> 姿态模式（11）只运行 250 Hz 内环，不运行位置外环、速度中环和 yaw 角度环；
+> 姿态模式（11）只运行 1 kHz 内环，不运行位置外环、速度中环和 yaw 角度环；
 > 目标 Pitch 限幅 ±30°，目标 yaw rate 限幅 ±180°/s，用于直接调内环参数。
 
 发送示例：
@@ -576,7 +594,7 @@ dt = (now_cycles - last_cycles) / SystemCoreClock
 | --- | --- | --- |
 | ATK-MS901M UART 采集 | 已实现 | USART3 921600、DMA1 Stream1、28 B/周期、`IMUdatadoneBinarySem` |
 | IMU 帧解析 | 已实现 | `0x01` 姿态 + `0x03` 陀螺/加速度；`0x55 0x55` + 累加和 |
-| 三环 PID | 已实现 | 位置 10 Hz / 速度 50 Hz / 姿态/yaw rate 250 Hz |
+| 三环 PID | 已实现 | 位置 25 Hz / 速度 250 Hz / 姿态·yaw rate 1 kHz（事件驱动） |
 | 编码器 | 已实现 | TIM3 右/TIM4 左，共模位置/速度，m / m·s⁻¹ |
 | 电机 PWM | 已实现 | TIM2 20 kHz、方向 GPIO、STBY 待机 |
 | Controlqueue | 已实现 | 48 位命令，50 Hz 轮询，深度 1 |
@@ -590,7 +608,7 @@ dt = (now_cycles - last_cycles) / SystemCoreClock
 | PID 参数 | **未整定** | `pid_task.h` 全部为 0.0 |
 | IMU 安装方向 | 待确认 | `IMU_PITCH_SIGN` / `IMU_YAW_SIGN` / `IMU_PITCH_GYRO_AXIS` |
 | 九轴磁力计校准 | 待实车确认 | 电机/电源线/铁件会干扰绝对 yaw |
-| IMU 数据超时保护 | **未实现** | PID 由信号量驱动；UART 停流时建议增加看门狗停车 |
+| IMU 数据超时保护 | **部分实现** | 快路 MPU6050 有 3 ms 存活超时（`PID_FAST_TIMEOUT_MS`，超时即输出 0 + STBY 低）；慢路 MS901M 停帧仍只体现在 `imu_age_ms`，建议后续补 STOP |
 
 ### 建议的下一步
 

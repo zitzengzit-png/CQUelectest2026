@@ -280,7 +280,7 @@ s_sm5_segment_tolerance_m = 0.03f;   // 3 cm
 |current_m - target_m| <= 0.03 m  -> 认为到达 130 cm 终点
 ```
 
-- 编码器累计值由 PID 中环 50 Hz 的 `Encoder_Update()` 维护，
+- 编码器累计值由 PID 内环 **1 kHz** 的 `Encoder_Tick1kHz()` 维护（中环通过 `Encoder_GetPosition()` 读取），
   controlTask 只通过 `Encoder_GetLeftTotal()` / `Encoder_GetRightTotal()` 读取，
   不调用 `Encoder_Update()`；
 - 目标值是“起点 + 130 cm”的编码器共模位置，与 PID 位置环使用同一套轮径/CPR 换算；

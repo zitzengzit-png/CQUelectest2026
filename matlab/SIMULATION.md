@@ -1,8 +1,15 @@
 # 平衡车控制仿真文档（MATLAB）
 
-> 适用固件：`prj/elet2026`（TIM2 @4199、三环 250/50/10 Hz）
+> 适用固件：`prj/elet2026`（TIM2 @4199、**三环 1 kHz / 250 Hz / 25 Hz**）
 > 仿真入口：`matlab/balance_model.m`；自动调参：`matlab/autotune_pid.m`
 > 本文所有数字均为本机实跑输出（MATLAB R2025b，12 V，总延迟 10 ms）
+
+> ⚠️ **2026-11-30 架构变更后，仿真模型尚未同步**：`balance_model.m` 目前仍按
+> **变更前**的 250/50/10 Hz 内环、20 ms 固定测速窗、`pitch + rate·T` 延迟补偿建模，
+> 尚未加入 1 kHz 内环、M/T 测速、predict-reset 姿态外推。
+> 因此本文的**结论方向仍然成立**（相位裕度、延迟敏感性、摩擦补偿、位置环整定），
+> 但**绝对数值需在模型同步后重跑**。固件当前架构以
+> [`../prj/elet2026/tasks/ARCH_1KHZ.md`](../prj/elet2026/tasks/ARCH_1KHZ.md) 为准。
 
 ---
 

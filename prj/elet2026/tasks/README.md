@@ -7,6 +7,12 @@
 > 当前 PID 层级、频率、输入输出与模式差异见
 > [`PID_CONTROL_DIAGRAM.md`](PID_CONTROL_DIAGRAM.md)。
 
+> **2026-11-30 架构变更（1 kHz 内环）**：内环 **1 kHz**（MPU6050 DRDY → `FASTIMUDONE` 驱动）、
+> 中环 **250 Hz**（每 MS 帧）、外环 **25 Hz**（每 10 次中环）、控制队列 **50 Hz**（每 5 次中环），
+> 全部事件驱动；编码器改为 **1 kHz 采样 + M/T 测速**；姿态用 **predict-reset 外推**。
+> **权威说明见 [`ARCH_1KHZ.md`](ARCH_1KHZ.md)**。下文出现的 `250/50/10 Hz`、`tick % 5`、
+> `PIDTask_NextLoopTick()`、`80 B / 86 B` 等均为**变更前**的历史描述。
+
 > 无线调参协议、队列大小和 CubeMX 配置清单见
 > [`WIRELESS_TUNING.md`](WIRELESS_TUNING.md)。
 >
@@ -28,13 +34,13 @@
 | 任务/模块 | 入口 / 文件 | 优先级 | 周期 | 说明 |
 | --- | --- | --- | --- | --- |
 | 初始化 | `StartDefaultTask` / `Core/Src/freertos.c` | `osPriorityHigh4`（44） | 一次性 | `IMU_Init()`：USART3 921600、250 Hz、姿态 + 陀螺/加速度 + 磁力计、九轴；成功后永久挂起 |
-| PID | `StartPIDTask` / `pid_task.c` | `osPriorityNormal4`（28） | 由 `IMUdatadoneBinarySem` 驱动，约 250 Hz | 位置模式：位置/速度 + yaw 角度环 → 内环；速度模式：速度 + 目标 yaw rate → 内环；姿态模式（11）：只跑内环；编码器只共模 |
+| PID | `StartPIDTask` / `pid_task.c` | `osPriorityNormal4`（28） | 由 `FASTIMUDONE` 驱动，**1 kHz** | 内环 1 kHz（姿态 PD + yaw rate PI）；中环 250 Hz（速度 + yaw 角度环）；外环 25 Hz；编码器 1 kHz 采样 + M/T 测速；姿态 predict-reset 外推 |
 | 主控 | `StartcontrolTask` / `control_task.c` | `osPriorityLow5`（13） | 20 ms（50 Hz） | 五流程（DEBUG 无线调参/原地停止/路径/巡线对齐/四次 zigzag）、按键、巡线、对齐、蜂鸣器 |
 | 调试串口 | USART6 | — | 115200 8N1 | PG14 TX / PC7 RX，DMA2 Stream6 TX，供无线模块调试输出 |
 | USART3 RX DMA | DMA1 Stream1，Normal，28 B | IRQ 5 | 250 Hz | 完成回调拷贝 `s_imu_snapshot`、释放 `IMUdatadoneBinarySem`，再挂起下一次 DMA |
-| 编码器 | `Encoder_Init/Update` / `encoder.c` | — | 50 Hz（PID 中环调用） | TIM3 右/TIM4 左，TI12 **4 倍频**，CNT 初值 6554；`Encoder_Update` 在读取时换算并返回共模位置(m)/速度(m/s)，PID 内部写入私有输入 |
+| 编码器 | `Encoder_Init/Tick1kHz` / `encoder.c` | — | **1 kHz（PID 内环调用）** | TIM3 右/TIM4 左，TI12 **4 倍频**，CNT 初值 6554；`Encoder_Tick1kHz()` 是唯一读取者，输出位置缓存 + M/T 测速（高速 20 ms 滑动窗 / 低速计数触发） |
 | 巡线传感器 | `LineSensor_ReadLevels` / `line_sensor.c` | — | 50 Hz（controlTask 调用） | 前 F1-F8、后 B1-B8 共 16 路 GPIO 输入；controlTask 保存前后各 8 个原始电平数组，并生成“检测到线”的位掩码 |
-| 显示/遥测 | `StartdisplayTask` / `display_task.c` | `osPriorityLow`（8） | 队列事件驱动 | 消费 50 Hz 的 80 字节快照；USART6 发 86 B 帧（50 Hz，含 IMU 时间戳），OLED 按 DMA 就绪刷新（约 20~25 Hz） |
+| 显示/遥测 | `StartdisplayTask` / `display_task.c` | `osPriorityLow`（8） | 队列事件驱动 | 消费 50 Hz 的 **84 字节**快照；USART6 发 **90 B** 帧（50 Hz，含 IMU 时间戳与 MPU 角速度），OLED 按 DMA 就绪刷新（约 20~25 Hz） |
 
 ### 八路巡线传感器
 
@@ -251,27 +257,27 @@ psi_ref ► [差模位置 PD] ──► n_diff_ref ──► [× PID_YAW_DEG_PER
 
 #### 多环调度
 
-PID 基础任务按 `PID_TASK_PERIOD_MS = 4 ms` 运行（250 Hz），三环不创建额外任务，
-而是共用 `pid_task.c` 内的软件计数器 `s_pid_loop_counter` 分频：
+PID 基础任务按 `PID_TASK_PERIOD_MS = 1 ms` 运行（**1 kHz**），三环不创建额外任务，
+调度改为**事件驱动**（`PIDTask_UpdateSchedule()`），不再有 `tick % N` 分频：
 
-| 环 | 频率 | 周期 | 分频条件 | 标称 `dt`（实际由 DWT 测量） |
+| 环 | 频率 | 周期 | 触发条件 | 标称 `dt`（实际由 DWT 测量） |
 | --- | --- | --- | --- | --- |
-| 内环（姿态/yaw rate） | 250 Hz | 4 ms | 每个基础 tick | `PID_INNER_DT_S = 0.004 s` |
-| 中环（速度） | 50 Hz | 20 ms | `tick % 5 == 0` | `PID_MIDDLE_DT_S = 0.02 s` |
-| 外环（位置） | 10 Hz | 100 ms | `tick % 25 == 0` | `PID_OUTER_DT_S = 0.1 s` |
+| 内环（姿态/yaw rate） | **1 kHz** | 1 ms | 每个 `FASTIMUDONE` | `PID_INNER_DT_S = 0.001 s` |
+| 中环（速度） | **250 Hz** | 4 ms | 收到一帧 MS901M（`new_ms_frame`） | `PID_MIDDLE_DT_S = 0.004 s` |
+| 外环（位置） | **25 Hz** | 40 ms | 每 `PID_OUTER_PER_MIDDLE = 10` 次中环 | `PID_OUTER_DT_S = 0.04 s` |
+| 控制队列 | **50 Hz** | 20 ms | 每 `PID_CONTROL_QUEUE_PER_MIDDLE = 5` 次中环 | — |
 
 - 表中的 `dt` 是标称值，只用于 DWT 不可用时的回退；正常运行时三个环分别用
   `DWT->CYCCNT` 实测两次执行之间的真实间隔。
-- `PIDTask_NextLoopTick()` 返回当前控制环 `tick`（`0 ~ 24`），然后把计数器推进
-  一格；计到 25 自动回零。
-- `PIDTask_UpdateControlQueue()` 在 `StartPIDTask()` 的每个基础循环中调用：
-  `PIDTask_UpdateIMU()` 之后、状态机 `switch` 之前按 50 Hz 读取 Controlqueue；
-  读取后先更新状态/目标，再由 `switch` 进入新状态。
+- `PIDTask_UpdateSchedule()` 用 `s_outer_div` / `s_ctrl_div` 两个 8 位计数器
+  生成 `s_run_middle` / `s_run_outer` / `s_run_ctrl` 三个标志。
+- `PIDTask_UpdateControlQueue()` 在 `StartPIDTask()` 的每个 1 kHz 循环中调用，
+  但只在 `s_run_ctrl != 0` 时真正读队列（50 Hz）。
 - `PIDTask_StatePosition()` 内顺序固定为：外环（若到期）→ 中环（若到期）→
   内环（每拍）。外环先算，保证同一拍中环能立即使用新的目标速度。
 - 收到 POSITION 命令的当拍，`s_force_position_outer` 会强制位置外环立即执行一次，
-  即使当前 tick 不是 10 Hz 时隙；中环仍按 50 Hz 调度。
-- POSITION 是**锁存状态**：队列为空不会自动退出位置模式，外环继续按 10 Hz 运行，
+  即使当前不是 25 Hz 时隙；中环仍按 250 Hz 调度。
+- POSITION 是**锁存状态**：队列为空不会自动退出位置模式，外环继续按 25 Hz 运行，
   直到收到新的 STOP/SPEED/ATTITUDE/POSITION 命令。
 - `PIDTask_StateSpeed()` 只运行 50 Hz 中环和 250 Hz 内环，跳过位置外环。
 - 环间输出保存在 `s_outer_target_speed`、`s_middle_target_pitch`、

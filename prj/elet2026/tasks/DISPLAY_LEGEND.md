@@ -56,7 +56,7 @@ POS RUN P250 C50 E0
 ```text
 位置模式
 正在运行
-PID 实际约 250 Hz
+PID 实际约 1000 Hz
 controlTask 实际约 50 Hz
 错误计数 0
 IMU 正常
@@ -237,7 +237,11 @@ OUT L+0125 R+0125
 
 正负号表示电机转向。
 
-## 9. 第 7 行：编码器累计
+## 9. 第 7 行：编码器累计 / MPU 故障
+
+> **2026-11-30 起**：第 7 行新增故障优先显示——`MPU6050_IsReady() == 0` 时整行显示
+> **`MPU:ERR`**（表示 I2C1 无应答或 `WHO_AM_I != 0x68`，驱动每秒重试）；
+> MPU 就绪时恢复显示左右编码器累计。
 
 ```text
 L+0012345 R+0012350
@@ -299,7 +303,7 @@ I2C3 400K DMA
 
 | 字段 | 含义 |
 |---|---|
-| `loop_time_us` | 最近一次 PID 250 Hz 循环耗时，µs |
+| `loop_time_us` | 最近一次 PID 1 kHz 循环耗时，µs |
 | `imu_age_ms` | 距最近一帧 IMU 数据的毫秒数 |
 | `timestamp_ms` | PID 快照生成时刻 |
 | `imu_timestamp_ms` | 最近一帧 IMU 姿态数据的 USART3 RX DMA 完成时刻 |

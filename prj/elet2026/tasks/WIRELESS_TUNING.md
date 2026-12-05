@@ -71,7 +71,7 @@ controlTask DEBUG：CRC/参数/目标校验
 | RX DMA | DMA2 Stream1 / Channel5 / Normal / Byte |
 | NVIC | USART6、DMA2 Stream1、DMA2 Stream6 |
 
-### 4.1 遥测：TX 86 B
+### 4.1 遥测：TX 90 B
 
 ```text
 偏移  长度  内容
@@ -96,7 +96,8 @@ CRC 覆盖帧偏移 0..83。
 | 76 | `param_seq` | u16 |
 | 78 | `param_id` | u16 |
 
-对应到 86 B 帧的偏移：`imu_timestamp_ms=72`，`param_status=76`，
+对应到 90 B 帧的偏移：`imu_timestamp_ms=72`，`param_status=76`，
+`mpu_pitch_rate_0p1dps=80`（payload 81~82）、`mpu_status=82`（payload 83~84），
 `param_version=78`，`param_seq=80`，`param_id=82`。
 
 ### 4.2 调参：RX 固定 64 B
@@ -169,7 +170,8 @@ ATTITUDE: target1 = 0.1°,    target2 = 1°/s yaw rate
 
 ## 6. PID 应用规则
 
-- `PIDTask_UpdateTuningQueue()` 每 25 个 250 Hz tick 执行一次，即 **10 Hz**；
+- `PIDTask_UpdateTuningQueue()` 跟随**中环节拍（250 Hz）**执行；队列深度 1、满即覆盖，
+  因此参数生效延迟 ≤ 4 ms；
 - 在 `PIDTask_UpdateControlQueue()` 和位置外环之前执行；
 - 收到有效 `paramQueue` 消息后：
   1. 再次检查参数值；
@@ -217,7 +219,7 @@ ATTITUDE: target1 = 0.1°,    target2 = 1°/s yaw rate
 ## 8. 已知限制和安全注意
 
 1. USART6 RX 是**固定 64 B 帧**，PC 必须一次发满 64 B；
-2. USART6 TX 是 86 B / 50 Hz，RX 与 TX 全双工，互不占用同一 DMA Stream；
+2. USART6 TX 是 90 B / 50 Hz，RX 与 TX 全双工，互不占用同一 DMA Stream；
 3. KEY0 默认低有效；如果实车按键高有效，改 `CONTROL_KEY0_ACTIVE_LEVEL` 和上拉/下拉；
 4. 队列全部是覆盖语义，PC 连续发多条参数时中间帧可能丢失，必须等
    `param_status/param_version` 或重发；
@@ -242,7 +244,7 @@ def crc16_ccitt(data: bytes) -> int:
     return crc
 ```
 
-### 解析 86 B 遥测
+### 解析 90 B 遥测
 
 ```python
 if len(frame) == 86 and frame[0:2] == b"\xAA\x55" and frame[2] == 80 and frame[3] == 2:

@@ -8,6 +8,10 @@ column headers remain English so they continue to match the firmware definitions
 > 相关脚本：`balance_model.m`、`autotune_pid.m`、`vis_*.m`、`bm_draw_car.m`、
 > `read_robot_config.m`（参数直接读 `prj/elet2026/tasks/robot_config.h`）。
 
+> **2026-11-30 协议更新（1 kHz 架构）**：遥测帧 **90 B**（payload **84 B**），
+> CSV 由 14 列扩到 **16 列**（新增 `mpu_pitch_rate_dps`、`mpu_status`），
+> 并新增「MPU6050 角速度」波形轴。**旧版 UI 无法解析新固件**，请使用本目录最新脚本。
+
 ## Run
 
 ```matlab
