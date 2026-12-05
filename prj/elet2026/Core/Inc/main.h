@@ -58,8 +58,6 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define KEY0_Pin GPIO_PIN_4
-#define KEY0_GPIO_Port GPIOE
 #define F7_Pin GPIO_PIN_0
 #define F7_GPIO_Port GPIOF
 #define F6_Pin GPIO_PIN_2
@@ -70,6 +68,9 @@ void Error_Handler(void);
 #define BEEP_LED_GPIO_Port GPIOF
 #define STBY_Pin GPIO_PIN_1
 #define STBY_GPIO_Port GPIOC
+#define KEYSTART_Pin GPIO_PIN_3
+#define KEYSTART_GPIO_Port GPIOC
+#define KEYSTART_EXTI_IRQn EXTI3_IRQn
 #define RPWM_Pin GPIO_PIN_1
 #define RPWM_GPIO_Port GPIOA
 #define LPWM_Pin GPIO_PIN_2
@@ -106,8 +107,6 @@ void Error_Handler(void);
 #define F4_GPIO_Port GPIOD
 #define LF_Pin GPIO_PIN_11
 #define LF_GPIO_Port GPIOD
-#define LB_Pin GPIO_PIN_10
-#define LB_GPIO_Port GPIOD
 #define LECHO1_Pin GPIO_PIN_12
 #define LECHO1_GPIO_Port GPIOD
 #define LECHO2_Pin GPIO_PIN_13
@@ -118,8 +117,6 @@ void Error_Handler(void);
 #define F2_GPIO_Port GPIOD
 #define B1_Pin GPIO_PIN_8
 #define B1_GPIO_Port GPIOG
-#define B2_Pin GPIO_PIN_6
-#define B2_GPIO_Port GPIOG
 #define B8_Pin GPIO_PIN_6
 #define B8_GPIO_Port GPIOC
 #define B3_Pin GPIO_PIN_8
